@@ -189,7 +189,7 @@ func TestDownRemovesAlreadyStoppedGuest(t *testing.T) {
 
 func TestDownRefusesReassignedVMIDAfterShutdown(t *testing.T) {
 	fake, record := provisionWeb(t)
-	probe := &shutdownProbe{fake, func(id, timeout int) error {
+	probe := &shutdownProbe{fake, func(id, _ int) error {
 		fake.names[id] = "replacement"
 		return fake.Stop(id)
 	}}
