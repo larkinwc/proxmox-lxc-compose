@@ -1,6 +1,63 @@
 # proxmox-lxc-compose
 
-A docker-compose like tool for managing LXC containers in Proxmox.
+Run Compose-style services as native Proxmox LXC containers.
+
+## Installation
+
+On the Proxmox node, run as root:
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/larkinwc/proxmox-lxc-compose/main/install.sh | sh
+lxc-compose version
+```
+
+The installer checks the release archive against its SHA-256 checksum and
+installs to `/usr/local/bin`. No Go toolchain is required. It needs `curl`
+or `wget`, `tar`, `install`, and `sha256sum` or `shasum`.
+
+<details>
+<summary>Pin a version, install manually, or build from source</summary>
+
+### Pin a version or change the destination
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/larkinwc/proxmox-lxc-compose/main/install.sh \
+  | VERSION=v1.1.0 INSTALL_DIR="$HOME/bin" sh
+```
+
+### Manual download
+
+Download the archive for your platform from
+[Releases](https://github.com/larkinwc/proxmox-lxc-compose/releases).
+For Linux x86-64:
+
+```bash
+tar -xzf lxc-compose_Linux_x86_64.tar.gz
+sudo install -m 0755 lxc-compose /usr/local/bin/
+```
+
+### From source
+
+With Go 1.23+, install the latest tag or build the development version:
+
+```bash
+go install github.com/larkinwc/proxmox-lxc-compose/cmd/lxc-compose@latest
+
+# Or build the current branch with version metadata:
+git clone https://github.com/larkinwc/proxmox-lxc-compose.git
+cd proxmox-lxc-compose
+sudo make install
+```
+
+</details>
+
+## Docker Compose to LXC in 30 seconds
+
+![Animated terminal comparing Docker Compose and lxc-compose: validate, start nginx, inspect the guest, test nginx and stop the service](assets/compose-demo.gif)
+
+This illustrated walkthrough shows the development CLI. The installer follows
+the latest release, which may not include every command shown. Unlike Docker
+Compose, `lxc-compose down` stops guests without removing them.
 
 ## Project Overview
 `lxc-compose` reads a Compose-style YAML file and uses it to create, start,
@@ -370,62 +427,6 @@ Other notes:
   `lxc-freeze` / `lxc-unfreeze`; they do not use CRIU or save checkpoints.
   `ps` inspects `lxc-info` to distinguish frozen guests from running ones.
   These LXC utilities must be available on the Proxmox node.
-
-## Installation
-
-`lxc-compose` runs **on the Proxmox node**. A stock Proxmox VE node has no Go
-toolchain, so the recommended path is the prebuilt binary.
-
-### Quick install (recommended)
-
-Downloads the latest release for your OS/arch, requires a matching SHA-256
-checksum, and installs to `/usr/local/bin`. Requires `curl` or `wget`, `tar`,
-`install`, and `sha256sum` or `shasum` (available on a stock Proxmox node).
-
-```bash
-curl -fsSL https://raw.githubusercontent.com/larkinwc/proxmox-lxc-compose/main/install.sh | sh
-```
-
-Pin a version or change the destination:
-
-```bash
-curl -fsSL https://raw.githubusercontent.com/larkinwc/proxmox-lxc-compose/main/install.sh \
-  | VERSION=v1.2.3 INSTALL_DIR="$HOME/bin" sh
-```
-
-### Manual download
-
-Grab the archive for your platform from the
-[Releases page](https://github.com/larkinwc/proxmox-lxc-compose/releases),
-then:
-
-```bash
-tar -xzf lxc-compose_Linux_x86_64.tar.gz
-sudo install -m 0755 lxc-compose /usr/local/bin/
-```
-
-### From source
-
-Requires Go 1.23+ (handy on a dev box; not typically present on a Proxmox node).
-
-```bash
-# via go install
-go install github.com/larkinwc/proxmox-lxc-compose/cmd/lxc-compose@latest
-
-# or clone and build (embeds version metadata, installs to /usr/local/bin)
-git clone https://github.com/larkinwc/proxmox-lxc-compose.git
-cd proxmox-lxc-compose
-sudo make install          # or: make build && sudo mv lxc-compose /usr/local/bin/
-```
-
-### Verify
-
-```bash
-lxc-compose version
-```
-
-> The installer requires the `lxc-compose` archive layout introduced in
-> v1.0.7. Build from source for changes not yet included in a release.
 
 ## Configuration
 
