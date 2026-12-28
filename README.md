@@ -1,6 +1,63 @@
 # proxmox-lxc-compose
 
-A docker-compose like tool for managing LXC containers in Proxmox.
+Run Compose-style services as native Proxmox LXC containers.
+
+## Installation
+
+On the Proxmox node, run as root:
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/larkinwc/proxmox-lxc-compose/main/install.sh | sh
+lxc-compose version
+```
+
+The installer checks the release archive against its SHA-256 checksum and
+installs to `/usr/local/bin`. No Go toolchain is required. It needs `curl`
+or `wget`, `tar`, `install`, and `sha256sum` or `shasum`.
+
+<details>
+<summary>Pin a version, install manually, or build from source</summary>
+
+### Pin a version or change the destination
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/larkinwc/proxmox-lxc-compose/main/install.sh \
+  | VERSION=v1.1.0 INSTALL_DIR="$HOME/bin" sh
+```
+
+### Manual download
+
+Download the archive for your platform from
+[Releases](https://github.com/larkinwc/proxmox-lxc-compose/releases).
+For Linux x86-64:
+
+```bash
+tar -xzf lxc-compose_Linux_x86_64.tar.gz
+sudo install -m 0755 lxc-compose /usr/local/bin/
+```
+
+### From source
+
+With Go 1.23+, install the latest tag or build the development version:
+
+```bash
+go install github.com/larkinwc/proxmox-lxc-compose/cmd/lxc-compose@latest
+
+# Or build the current branch with version metadata:
+git clone https://github.com/larkinwc/proxmox-lxc-compose.git
+cd proxmox-lxc-compose
+sudo make install
+```
+
+</details>
+
+## Docker Compose to LXC in 30 seconds
+
+![Animated terminal comparing Docker Compose and lxc-compose: validate, start nginx, inspect the guest, test nginx and stop the service](assets/compose-demo.gif)
+
+This illustrated walkthrough shows the development CLI. The installer follows
+the latest release, which may not include every command shown. Unlike Docker
+Compose, `lxc-compose down` stops guests without removing them.
 
 ## Project Overview
 `lxc-compose` reads a Compose-style YAML file and uses it to create, start,
@@ -55,8 +112,12 @@ Without either, the nearest directory containing a matching file wins,
 starting in the current directory and walking up to the filesystem root.
 Within each directory, precedence is `lxc-compose.yml`, `lxc-compose.yaml`,
 `compose.yaml`, `compose.yml`, `docker-compose.yaml`, then `docker-compose.yml`.
-All use the same [LXC schema](#compose--proxmox-field-mapping). No `.env`
-interpolation, port publishing, or Docker-style volume creation is implied.
+Compose filenames support a subset of standard Compose syntax, including
+`.env` interpolation, `env_file`, environment lists and maps, `mem_limit`,
+whole-core `cpus`, and named volumes. Keep Proxmox-specific options under
+`x-proxmox` when sharing files with Docker Compose. The legacy
+`lxc-compose.yml` and `lxc-compose.yaml` names preserve literal dollar signs.
+Port publishing and Docker bridge networking are not implemented.
 
 ### Validate before deploying
 
@@ -123,8 +184,8 @@ running guest or stopping a stopped one does nothing. Restart starts a stopped
 guest. Unpause frozen guests first. `stop`, `restart` and `down` allow
 `-t/--timeout SECONDS` (default 10) before Proxmox can force a stop.
 
-**`down` stops only.** Use `down --rm` only when you intend to destroy the
-containers and their managed disks. `pull` refreshes the shared LXC template
+**`down` stops only.** `down --rm` destroys containers and disposable disks
+but retains named volumes. `pull` refreshes the shared LXC template
 cache once per distinct selected OCI image, skipping native templates. It
 does not change existing guests or their VMIDs. `restart` will not deploy a
 new image; review `up --dry-run --recreate SERVICE` and back up data first.
@@ -211,18 +272,58 @@ lxc-compose up --recreate app
 lxc-compose up --pull --recreate app
 ```
 
-Recreation stops and destroys the selected container, including its managed
-disks, then provisions its replacement at the same VMID. Back up data first.
+Recreation destroys the selected container, its rootfs and ordinary managed
+mounts, then provisions its replacement at the same VMID. Named volumes
+declared under `volumes` are retained. Back up data first.
 Selected configurations and template availability are checked before stopping
 existing containers; a hostname or VMID ownership mismatch is rejected.
 Mappings created by older versions have no recorded desired configuration and
 also require `--recreate`; they are never silently adopted. `down --rm` removes
-both the mapping and desired-state record.
+both the mapping and desired-state record unless named volumes remain.
 
 The Proxmox smoke covered legacy mapping refusal, repeated `up`, starting a
 stopped container, refusing changed memory without recreation, explicit
 replacement, refresh flag refusal, recovery of an externally removed container,
 and teardown.
+
+### Persistent named volumes
+
+```yaml
+services:
+  db:
+    image: postgres:16-alpine
+    environment:
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD}
+      PGDATA: /var/lib/postgresql/data/pgdata
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+    x-proxmox:
+      storage: {root: 2G}
+volumes:
+  pgdata:
+    x-proxmox: {size: 8G, storage: local-lvm}
+```
+
+Use `compose.yaml` for this example. Set the password in the environment
+before running `config` or `up`. Use a subdirectory for `PGDATA` so that
+filesystem entries such as `lost+found` don't prevent initialization.
+
+Each volume is a Proxmox-managed disk for one service, not a host directory.
+An empty declaration (`pgdata: {}`) defaults to 8 GiB on the service's pool.
+Run `up --dry-run` to see the allocation. During `up --recreate` or
+`down --rm`, the tool stops the guest, verifies disk ownership and removes
+the mount references under the Proxmox configuration lock before destruction.
+It keeps the exact disk IDs and VMID in the project state. A subsequent `up`
+on the same node reattaches them. No automatic resizing or transfer between
+services or privilege modes is supported.
+
+**Keep the project state and back up the data independently.** A removed
+guest's VMID is reserved by this tool, not by Proxmox. Do not reuse the ID
+or purge unreferenced disks. Detached volumes still consume storage. Do not
+destroy the guest directly with `pct destroy` while the disks are attached.
+Snapshots, pending changes and interrupted volume operations require manual
+inspection rather than automatic deletion. The volume workflow uses the
+node's Proxmox Perl modules in addition to `pct`.
 
 ### Node defaults
 
@@ -310,7 +411,7 @@ above.
 If upgrading from v1.1.0, run `config` before deploying. Settings that
 would previously have been ignored now block deployment, including:
 
-- `volumes` (use `storage.mounts`), `storage.backend`, `storage.auto_mount`,
+- Docker-style bind mounts (use `storage.mounts`), `storage.backend`, `storage.auto_mount`,
   mount `type` and mount options other than `ro` or `readonly`.
 - `ports`, `network.port_forwards`, `devices`, bandwidth settings, network
   hostname overrides, and legacy interface fields shadowed by `interfaces`.
@@ -326,62 +427,6 @@ Other notes:
   `lxc-freeze` / `lxc-unfreeze`; they do not use CRIU or save checkpoints.
   `ps` inspects `lxc-info` to distinguish frozen guests from running ones.
   These LXC utilities must be available on the Proxmox node.
-
-## Installation
-
-`lxc-compose` runs **on the Proxmox node**. A stock Proxmox VE node has no Go
-toolchain, so the recommended path is the prebuilt binary.
-
-### Quick install (recommended)
-
-Downloads the latest release for your OS/arch, requires a matching SHA-256
-checksum, and installs to `/usr/local/bin`. Requires `curl` or `wget`, `tar`,
-`install`, and `sha256sum` or `shasum` (available on a stock Proxmox node).
-
-```bash
-curl -fsSL https://raw.githubusercontent.com/larkinwc/proxmox-lxc-compose/main/install.sh | sh
-```
-
-Pin a version or change the destination:
-
-```bash
-curl -fsSL https://raw.githubusercontent.com/larkinwc/proxmox-lxc-compose/main/install.sh \
-  | VERSION=v1.2.3 INSTALL_DIR="$HOME/bin" sh
-```
-
-### Manual download
-
-Grab the archive for your platform from the
-[Releases page](https://github.com/larkinwc/proxmox-lxc-compose/releases),
-then:
-
-```bash
-tar -xzf lxc-compose_Linux_x86_64.tar.gz
-sudo install -m 0755 lxc-compose /usr/local/bin/
-```
-
-### From source
-
-Requires Go 1.23+ (handy on a dev box; not typically present on a Proxmox node).
-
-```bash
-# via go install
-go install github.com/larkinwc/proxmox-lxc-compose/cmd/lxc-compose@latest
-
-# or clone and build (embeds version metadata, installs to /usr/local/bin)
-git clone https://github.com/larkinwc/proxmox-lxc-compose.git
-cd proxmox-lxc-compose
-sudo make install          # or: make build && sudo mv lxc-compose /usr/local/bin/
-```
-
-### Verify
-
-```bash
-lxc-compose version
-```
-
-> The installer requires the `lxc-compose` archive layout introduced in
-> v1.0.7. Build from source for changes not yet included in a release.
 
 ## Configuration
 

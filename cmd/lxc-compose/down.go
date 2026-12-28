@@ -15,7 +15,7 @@ func init() {
 		Short: "Stop and optionally remove containers",
 		Long: `Stop containers defined in the selected Compose file.
 If service names are provided, only those services will be stopped.
-Use --rm to also remove the containers and their managed disks.`,
+Use --rm to remove containers and disposable disks. Named volumes retain their VMID.`,
 		RunE: downCmdRunE,
 	}
 
@@ -50,8 +50,14 @@ func removeServices(backend proxmox.Backend, services []string, timeout int) err
 		if !ok {
 			return fmt.Errorf("no VMID mapping found for service '%s' (was it started?)", name)
 		}
+		record, recorded := inventory.state.services[name]
+		if record.Incomplete {
+			return fmt.Errorf("refusing to remove %q with incomplete volume state", name)
+		}
 		if info, exists := existing[vmid]; exists {
-			record, recorded := inventory.state.services[name]
+			if err := checkDisks(backend, record, false); err != nil {
+				return err
+			}
 			if err := validateMappedContainer(name, vmid, info, record, recorded, inventory.mappings); err != nil {
 				return err
 			}
@@ -70,6 +76,10 @@ func removeServices(backend proxmox.Backend, services []string, timeout int) err
 			if err := destroyStopped(backend, inventory, name, vmid); err != nil {
 				return err
 			}
+		}
+		if len(inventory.state.services[name].Disks) > 0 {
+			fmt.Printf("Keeping named volumes and VMID %d for %q.\n", vmid, name)
+			continue
 		}
 		if err := inventory.state.remove(name); err != nil {
 			return fmt.Errorf("failed to remove deployment state for '%s': %w", name, err)
@@ -98,6 +108,9 @@ func destroyStopped(backend proxmox.Backend, inventory *projectInventory, name s
 		}
 		if info.Status != proxmox.StatusStopped {
 			return fmt.Errorf("container '%s' (VMID %d) is not stopped; refusing to remove it", name, vmid)
+		}
+		if err := inventory.state.retainDisks(backend, name); err != nil {
+			return err
 		}
 		fmt.Printf("Removing container '%s' (VMID %d)...\n", name, vmid)
 		if err := backend.Destroy(vmid); err != nil {

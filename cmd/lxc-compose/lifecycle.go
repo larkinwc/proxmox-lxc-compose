@@ -90,11 +90,20 @@ func runLifecycle(cmd *cobra.Command, args []string, action lifecycleAction) err
 	if action == removeAction {
 		return removeServices(backend, services, timeout)
 	}
-	targets, err := resolveTargets(backend, services)
+	inventory, err := loadInventory(services)
+	if err != nil {
+		return err
+	}
+	targets, err := inventory.targets(backend, services)
 	if err != nil {
 		return err
 	}
 	for i, target := range targets {
+		if action != stopAction {
+			if err := checkDisks(backend, inventory.state.services[services[i]], false); err != nil {
+				return err
+			}
+		}
 		if err := validateLifecycleState(services[i], target); err != nil {
 			return err
 		}

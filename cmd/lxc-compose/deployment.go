@@ -15,10 +15,14 @@ import (
 // deploymentState records only successfully provisioned services. VMIDs remain
 // in the existing mapping file so removing a missing CT never changes its ID.
 type deploymentRecord struct {
-	VMID     int               `json:"vmid"`
-	Digest   string            `json:"digest"`
-	Hostname string            `json:"hostname"`
-	Fields   map[string]string `json:"fields,omitempty"`
+	VMID         int                   `json:"vmid"`
+	Digest       string                `json:"digest"`
+	Hostname     string                `json:"hostname"`
+	Fields       map[string]string     `json:"fields,omitempty"`
+	Disks        map[string]diskRecord `json:"disks,omitempty"`
+	Retained     bool                  `json:"retained,omitempty"`
+	Incomplete   bool                  `json:"incomplete,omitempty"`
+	Unprivileged bool                  `json:"unprivileged,omitempty"`
 }
 
 type deploymentState struct {
@@ -150,6 +154,9 @@ func validateMappedContainer(name string, vmid int, info proxmox.ContainerInfo, 
 	}
 	hostname := name
 	if recorded {
+		if record.Incomplete || record.Retained {
+			return fmt.Errorf("service %q has detached or incomplete volume state; refusing to use VMID %d", name, vmid)
+		}
 		if record.VMID != vmid {
 			return fmt.Errorf("service '%s' VMID mapping %d differs from recorded VMID %d; refusing to modify container", name, vmid, record.VMID)
 		}

@@ -27,7 +27,7 @@ Use LXC_COMPOSE_OCI_ENGINE=podman to prefer Podman over Docker.`,
 	upCmd.Flags().BoolP("detach", "d", true, "Run in the background (the default); use logs -f to follow output")
 	upCmd.Flags().Bool("force-convert", false, "Re-convert OCI images even if a cached template exists")
 	upCmd.Flags().Bool("pull", false, "Pull and re-convert OCI images, refreshing the cached template")
-	upCmd.Flags().Bool("recreate", false, "Destroy selected containers and their managed disks, then recreate at the same VMIDs")
+	upCmd.Flags().Bool("recreate", false, "Replace guests and disposable disks at the same VMIDs, retaining named volumes")
 	upCmd.Flags().Bool("dry-run", false, "Preview actions and VMIDs without making changes")
 	addComposeCommand(upCmd)
 }
@@ -133,7 +133,15 @@ func upCmdRunE(cmd *cobra.Command, args []string) error {
 				return fmt.Errorf("service '%s' already exists; --pull/--force-convert requires --recreate", name)
 			}
 		}
-		if mapped && !recreate {
+		if exists && recreate && len(record.Disks) > 0 {
+			if err := validateLifecycleState(name, info); err != nil {
+				return err
+			}
+		}
+		if err := state.planVolumes(backend, name, vmid, exists, compose.Services[name].NamedVolumes, plan.opts); err != nil {
+			return err
+		}
+		if mapped && !recreate && !record.Retained {
 			if !recorded || record.Digest == "" {
 				return fmt.Errorf("service '%s' has a legacy VMID mapping without desired state; use --recreate", name)
 			}
@@ -169,6 +177,9 @@ func upCmdRunE(cmd *cobra.Command, args []string) error {
 			case !plan.exists:
 			case recreate:
 				action = "recreate (deletes managed disks)"
+				if len(state.services[plan.name].Disks) > 0 {
+					action = "recreate (deletes rootfs and disposable disks)"
+				}
 				record := state.services[plan.name]
 				if len(record.Fields) > 0 && record.Digest != plan.digest {
 					action += "; changed: " + strings.Join(changedDesiredFields(record.Fields, plan.fields), ", ")
@@ -179,6 +190,13 @@ func upCmdRunE(cmd *cobra.Command, args []string) error {
 				action = "leave paused"
 			default:
 				action = "unchanged (running)"
+			}
+			for _, v := range compose.Services[plan.name].NamedVolumes {
+				operation := "allocate"
+				if _, ok := state.services[plan.name].Disks[v.Name]; ok {
+					operation = "retain"
+				}
+				action += fmt.Sprintf("; %s %s (%d GiB on %s)", operation, v.Name, v.SizeGB, volumeStorage(v, plan.opts))
 			}
 			fmt.Fprintf(w, "%s\t%d\t%s\n", plan.name, plan.vmid, action)
 		}
@@ -239,7 +257,17 @@ func upCmdRunE(cmd *cobra.Command, args []string) error {
 						return err
 					}
 					missing = false
-					if info.Status != proxmox.StatusStopped {
+					if len(record.Disks) > 0 {
+						if err := validateLifecycleState(name, info); err != nil {
+							return err
+						}
+						if err := stopTarget(backend, name, info, defaultShutdownTimeout); err != nil {
+							return err
+						}
+						if err := state.retainDisks(backend, name); err != nil {
+							return err
+						}
+					} else if info.Status != proxmox.StatusStopped {
 						if err := backend.Stop(vmid); err != nil {
 							return fmt.Errorf("failed to stop container '%s' for recreation: %w", name, err)
 						}
@@ -264,7 +292,7 @@ func upCmdRunE(cmd *cobra.Command, args []string) error {
 		}
 		// An interrupted provisioning attempt must not inherit a successful
 		// digest from the container it replaced.
-		if _, recorded := state.services[name]; recorded {
+		if record, recorded := state.services[name]; recorded && len(record.Disks) == 0 {
 			if err := state.remove(name); err != nil {
 				return fmt.Errorf("failed to clear deployment state for '%s': %w", name, err)
 			}
@@ -272,6 +300,11 @@ func upCmdRunE(cmd *cobra.Command, args []string) error {
 		fmt.Printf("Creating container '%s' (VMID %d)...\n", name, vmid)
 		if err := backend.Create(vmid, plan.opts); err != nil {
 			return fmt.Errorf("failed to create container '%s': %w", name, err)
+		}
+		if volumes := compose.Services[name].NamedVolumes; len(volumes) > 0 {
+			if err := state.attachDisks(backend, name, vmid, volumes, plan.opts); err != nil {
+				return err
+			}
 		}
 		if plan.template.InitCmd != "" {
 			if err := backend.SetInitCommand(vmid, plan.template.InitCmd); err != nil {
@@ -282,7 +315,9 @@ func upCmdRunE(cmd *cobra.Command, args []string) error {
 		if err := backend.Start(vmid); err != nil {
 			return fmt.Errorf("failed to start container '%s': %w", name, err)
 		}
-		state.services[name] = deploymentRecord{VMID: vmid, Digest: plan.digest, Hostname: plan.opts.Hostname, Fields: plan.fields}
+		record := state.services[name]
+		record.VMID, record.Digest, record.Hostname, record.Fields = vmid, plan.digest, plan.opts.Hostname, plan.fields
+		state.services[name] = record
 		if err := state.save(); err != nil {
 			return fmt.Errorf("failed to save deployment state for '%s': %w", name, err)
 		}
