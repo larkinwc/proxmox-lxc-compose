@@ -2,14 +2,10 @@ package common
 
 import (
 	"fmt"
-	"io"
 	"net"
-	"os"
 	"regexp"
 	"strconv"
 	"strings"
-
-	"gopkg.in/yaml.v3"
 )
 
 // VPNConfig represents OpenVPN configuration
@@ -120,60 +116,36 @@ type DeviceConfig struct {
 	Options     []string `yaml:"options,omitempty" json:"options,omitempty"`
 }
 
+// NamedVolume is a project-scoped managed disk attached to one service.
+type NamedVolume struct {
+	Name     string `json:"name"`
+	Target   string `json:"target"`
+	Storage  string `json:"storage,omitempty"`
+	SizeGB   int    `json:"size_gb"`
+	ReadOnly bool   `json:"read_only,omitempty"`
+}
+
 // Container represents a container configuration
 type Container struct {
-	Image       string            `yaml:"image" json:"image"`
-	Network     *NetworkConfig    `yaml:"network,omitempty" json:"network,omitempty"`
-	Storage     *StorageConfig    `yaml:"storage,omitempty" json:"storage,omitempty"`
-	Security    *SecurityConfig   `yaml:"security,omitempty" json:"security,omitempty"`
-	CPU         *CPUConfig        `yaml:"cpu,omitempty" json:"cpu,omitempty"`
-	Memory      *MemoryConfig     `yaml:"memory,omitempty" json:"memory,omitempty"`
-	Ports       []PortForward     `yaml:"ports,omitempty" json:"ports,omitempty"`
-	Volumes     []string          `yaml:"volumes,omitempty" json:"volumes,omitempty"`
-	Env         map[string]string `yaml:"env,omitempty" json:"env,omitempty"`
-	Command     []string          `yaml:"command,omitempty" json:"command,omitempty"`
-	Entrypoint  []string          `yaml:"entrypoint,omitempty" json:"entrypoint,omitempty"`
-	Environment map[string]string `yaml:"environment,omitempty" json:"environment,omitempty"`
-	Devices     []DeviceConfig    `yaml:"devices,omitempty" json:"devices,omitempty"`
+	Image        string            `yaml:"image" json:"image"`
+	Network      *NetworkConfig    `yaml:"network,omitempty" json:"network,omitempty"`
+	Storage      *StorageConfig    `yaml:"storage,omitempty" json:"storage,omitempty"`
+	Security     *SecurityConfig   `yaml:"security,omitempty" json:"security,omitempty"`
+	CPU          *CPUConfig        `yaml:"cpu,omitempty" json:"cpu,omitempty"`
+	Memory       *MemoryConfig     `yaml:"memory,omitempty" json:"memory,omitempty"`
+	Ports        []PortForward     `yaml:"ports,omitempty" json:"ports,omitempty"`
+	Volumes      []string          `yaml:"volumes,omitempty" json:"volumes,omitempty"`
+	NamedVolumes []NamedVolume     `yaml:"-" json:"named_volumes,omitempty"`
+	Env          map[string]string `yaml:"env,omitempty" json:"env,omitempty"`
+	Command      []string          `yaml:"command,omitempty" json:"command,omitempty"`
+	Entrypoint   []string          `yaml:"entrypoint,omitempty" json:"entrypoint,omitempty"`
+	Environment  map[string]string `yaml:"environment,omitempty" json:"environment,omitempty"`
+	Devices      []DeviceConfig    `yaml:"devices,omitempty" json:"devices,omitempty"`
 }
 
 // ComposeConfig represents a docker-compose like configuration
 type ComposeConfig struct {
 	Services map[string]Container `yaml:"services" json:"services"`
-}
-
-// Load decodes one Compose document. Accept version metadata but never drop
-// misspelled settings or silently ignore a second YAML document.
-func Load(filename string) (*ComposeConfig, error) {
-	file, err := os.Open(filename)
-	if err != nil {
-		return nil, fmt.Errorf("failed to read config: %w", err)
-	}
-	defer file.Close()
-	var doc struct {
-		Version       string `yaml:"version"`
-		ComposeConfig `yaml:",inline"`
-	}
-	dec := yaml.NewDecoder(file)
-	dec.KnownFields(true)
-	if err := dec.Decode(&doc); err != nil && err != io.EOF {
-		// yaml.TypeError quotes scalar contents, including command or env secrets.
-		if typed, ok := err.(*yaml.TypeError); ok {
-			for i, message := range typed.Errors {
-				if line, _, found := strings.Cut(message, ": cannot unmarshal "); found {
-					typed.Errors[i] = line + ": incorrect YAML value type"
-				}
-			}
-		}
-		return nil, fmt.Errorf("failed to parse %s: %w", filename, err)
-	}
-	if err := dec.Decode(new(yaml.Node)); err != io.EOF {
-		return nil, fmt.Errorf("%s: expected a single YAML document", filename)
-	}
-	if len(doc.Services) == 0 {
-		return nil, fmt.Errorf("no services defined in config %s", filename)
-	}
-	return &doc.ComposeConfig, nil
 }
 
 // ValidateNetworkConfig validates the network configuration

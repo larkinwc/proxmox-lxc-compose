@@ -98,6 +98,9 @@ func (d *doctor) requirements(path string, explicit bool) doctorNeeds {
 			continue
 		}
 		n.rootGiB[opts.Storage] += opts.RootFSSize
+		for _, volume := range svc.NamedVolumes {
+			n.rootGiB[volumeStorage(volume, opts)] += volume.SizeGB
+		}
 		var bridges []string
 		for _, network := range opts.Nets {
 			if _, rest, ok := strings.Cut(network, ",bridge="); ok {

@@ -198,6 +198,10 @@ func resolveTargets(backend proxmox.Backend, names []string) ([]proxmox.Containe
 	if err != nil {
 		return nil, err
 	}
+	return inventory.targets(backend, names)
+}
+
+func (inventory *projectInventory) targets(backend proxmox.Backend, names []string) ([]proxmox.ContainerInfo, error) {
 	for _, name := range names {
 		if _, ok := inventory.mappings[name]; !ok {
 			return nil, fmt.Errorf("no VMID mapping for service %q in project %q; check -p or -f", name, inventory.Name)

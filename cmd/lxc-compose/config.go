@@ -168,6 +168,9 @@ func validateSettings(svc *common.Container, opts *proxmox.CreateOptions, bridge
 			targets[target] = true
 		}
 	}
+	if err := validateNamedVolumes(svc, opts); err != nil {
+		return err
+	}
 	return validateServiceNetwork(svc.Network, bridge)
 }
 
