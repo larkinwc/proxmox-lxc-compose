@@ -27,6 +27,9 @@ func setupRegistryTest(t *testing.T) (*RegistryManager, *testutil.MockCommandExe
 		t.Fatal(err)
 	}
 
+	t.Setenv("PATH", enginePath(t, "docker")+string(os.PathListSeparator)+os.Getenv("PATH"))
+	t.Setenv("LXC_COMPOSE_OCI_ENGINE", "docker")
+
 	// Create mock command executor
 	mockCmd := testutil.NewMockCommandExecutor()
 	oldExecCommand := execCommand
@@ -38,7 +41,7 @@ func setupRegistryTest(t *testing.T) (*RegistryManager, *testutil.MockCommandExe
 	mockCmd.AddMockCommand("docker save docker.io/library/alpine:latest", mockImageData)
 	mockCmd.AddMockCommand("docker load", nil)
 	mockCmd.AddMockCommand("docker push docker.io/library/alpine:latest", nil)
-	mockCmd.AddMockCommand("docker inspect docker.io/library/alpine:latest", nil)
+	mockCmd.AddMockCommand("docker image inspect docker.io/library/alpine:latest", nil)
 	mockCmd.AddMockCommand("docker rmi docker.io/library/alpine:latest", nil)
 
 	// Create manager with short cleanup interval

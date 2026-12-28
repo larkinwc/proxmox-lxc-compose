@@ -4,8 +4,10 @@
 #
 # Validated end-to-end on a Proxmox node: `up` -> DHCP IP -> HTTP 200 -> `down`.
 #
-# Requires Docker on the Proxmox node (used for the conversion).
+# Requires Docker or Podman on the Proxmox node for conversion.
+# Set LXC_COMPOSE_OCI_ENGINE=podman to select Podman when both are installed.
 #
+#   lxc-compose up -f examples/nginx-oci.yml --dry-run
 #   lxc-compose up -f examples/nginx-oci.yml      # convert + start
 #   lxc-compose up -f examples/nginx-oci.yml --pull --recreate   # replace existing CT
 #   lxc-compose down -f examples/nginx-oci.yml --rm

@@ -45,7 +45,7 @@ func requireIntegration(t *testing.T) {
 	}
 }
 
-func testVMID(t *testing.T) int {
+func testVMID(t *testing.T, b proxmox.Backend) int {
 	t.Helper()
 	v := os.Getenv("PROXMOX_TEST_VMID")
 	if v == "" {
@@ -54,6 +54,13 @@ func testVMID(t *testing.T) int {
 	vmid, err := strconv.Atoi(v)
 	if err != nil {
 		t.Fatalf("invalid PROXMOX_TEST_VMID: %v", err)
+	}
+	guests, err := b.ClusterGuests()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if guest, taken := guests[vmid]; taken {
+		t.Fatalf("refusing to replace existing VMID %d (%s on %s)", vmid, guest.Type, guest.Node)
 	}
 	return vmid
 }
@@ -71,11 +78,7 @@ func TestIntegrationContainerLifecycle(t *testing.T) {
 	}
 
 	b := proxmox.NewPCTBackend()
-	vmid := testVMID(t)
-
-	// Best-effort cleanup of any leftover from a previous run.
-	_ = b.Stop(vmid)
-	_ = b.Destroy(vmid)
+	vmid := testVMID(t, b)
 
 	opts := proxmox.CreateOptions{
 		Hostname:     "lxc-compose-it",
@@ -246,16 +249,7 @@ func TestIntegrationSystemdEnvironment(t *testing.T) {
 		t.Skip("set PROXMOX_TEST_SYSTEMD_TEMPLATE to a systemd-based vztmpl volid")
 	}
 	b := proxmox.NewPCTBackend()
-	vmid := testVMID(t)
-	inventory, err := b.List()
-	if err != nil {
-		t.Fatal(err)
-	}
-	for _, container := range inventory {
-		if container.VMID == vmid {
-			t.Fatalf("refusing to replace existing VMID %d", vmid)
-		}
-	}
+	vmid := testVMID(t, b)
 	source, err := exec.Command("pvesm", "path", template).Output()
 	if err != nil {
 		t.Fatal(err)

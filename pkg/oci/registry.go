@@ -41,14 +41,17 @@ func NewRegistryManager(storageDir string) (*RegistryManager, error) {
 }
 
 func (m *RegistryManager) Pull(ctx context.Context, ref ImageReference) error {
+	engine, err := resolveEngine()
+	if err != nil {
+		return err
+	}
 	return recovery.RetryWithBackoff(ctx, recovery.DefaultRetryConfig, func() error {
 		logging.Info("Pulling image",
 			"registry", ref.Registry,
 			"repository", ref.Repository,
 			"tag", ref.Tag)
 
-		// Use docker to pull the image
-		pullCmd := execCommand("docker", "pull", formatDockerRef(ref))
+		pullCmd := execCommand(engine, "pull", formatDockerRef(ref))
 		if out, err := pullCmd.CombinedOutput(); err != nil {
 			return errors.Wrap(err, errors.ErrRegistry, "failed to pull image").
 				WithDetails(map[string]interface{}{
@@ -59,7 +62,7 @@ func (m *RegistryManager) Pull(ctx context.Context, ref ImageReference) error {
 
 		// Save the image to a tar
 		logging.Debug("Saving image to tar")
-		saveCmd := execCommand("docker", "save", formatDockerRef(ref))
+		saveCmd := execCommand(engine, "save", formatDockerRef(ref))
 		data, err := saveCmd.Output()
 		if err != nil {
 			return errors.Wrap(err, errors.ErrRegistry, "failed to save image")
@@ -78,6 +81,10 @@ func (m *RegistryManager) Pull(ctx context.Context, ref ImageReference) error {
 }
 
 func (m *RegistryManager) Push(ctx context.Context, ref ImageReference) error {
+	engine, err := resolveEngine()
+	if err != nil {
+		return err
+	}
 	return recovery.RetryWithBackoff(ctx, recovery.DefaultRetryConfig, func() error {
 		logging.Info("Pushing image",
 			"registry", ref.Registry,
@@ -91,9 +98,8 @@ func (m *RegistryManager) Push(ctx context.Context, ref ImageReference) error {
 			return errors.Wrap(err, errors.ErrStorage, "failed to retrieve image from cache")
 		}
 
-		// Load into docker
-		logging.Debug("Loading image into docker")
-		loadCmd := execCommand("docker", "load")
+		logging.Debug("Loading image", "engine", engine)
+		loadCmd := execCommand(engine, "load")
 		loadCmd.Stdin = bytes.NewReader(data)
 		if out, err := loadCmd.CombinedOutput(); err != nil {
 			return errors.Wrap(err, errors.ErrRegistry, "failed to load image").
@@ -105,7 +111,7 @@ func (m *RegistryManager) Push(ctx context.Context, ref ImageReference) error {
 
 		// Push to registry
 		logging.Debug("Pushing image to registry")
-		pushCmd := execCommand("docker", "push", formatDockerRef(ref))
+		pushCmd := execCommand(engine, "push", formatDockerRef(ref))
 		if out, err := pushCmd.CombinedOutput(); err != nil {
 			return errors.Wrap(err, errors.ErrRegistry, "failed to push image").
 				WithDetails(map[string]interface{}{
@@ -126,15 +132,18 @@ func (m *RegistryManager) Save(_ context.Context, ref ImageReference) error {
 		"repository", ref.Repository,
 		"tag", ref.Tag)
 
-	// Check if image exists in docker
-	inspectCmd := execCommand("docker", "inspect", formatDockerRef(ref))
+	engine, err := resolveEngine()
+	if err != nil {
+		return err
+	}
+	inspectCmd := execCommand(engine, "image", "inspect", formatDockerRef(ref))
 	if err := inspectCmd.Run(); err != nil {
-		return errors.Wrap(err, errors.ErrRegistry, "image not found in docker")
+		return errors.Wrap(err, errors.ErrRegistry, "image not found in "+engine)
 	}
 
 	// Save the image to a tar
 	logging.Debug("Saving image to tar")
-	saveCmd := execCommand("docker", "save", formatDockerRef(ref))
+	saveCmd := execCommand(engine, "save", formatDockerRef(ref))
 	data, err := saveCmd.Output()
 	if err != nil {
 		return errors.Wrap(err, errors.ErrRegistry, "failed to save image")
@@ -164,9 +173,12 @@ func (m *RegistryManager) Load(_ context.Context, ref ImageReference) error {
 		return errors.Wrap(err, errors.ErrStorage, "failed to retrieve image from cache")
 	}
 
-	// Load into docker
-	logging.Debug("Loading image into docker")
-	loadCmd := execCommand("docker", "load")
+	engine, err := resolveEngine()
+	if err != nil {
+		return err
+	}
+	logging.Debug("Loading image", "engine", engine)
+	loadCmd := execCommand(engine, "load")
 	loadCmd.Stdin = bytes.NewReader(data)
 	if out, err := loadCmd.CombinedOutput(); err != nil {
 		return errors.Wrap(err, errors.ErrRegistry, "failed to load image").
@@ -199,10 +211,13 @@ func (m *RegistryManager) Delete(_ context.Context, ref ImageReference) error {
 		"repository", ref.Repository,
 		"tag", ref.Tag)
 
-	// Remove from docker
-	rmiCmd := execCommand("docker", "rmi", formatDockerRef(ref))
+	engine, err := resolveEngine()
+	if err != nil {
+		return err
+	}
+	rmiCmd := execCommand(engine, "rmi", formatDockerRef(ref))
 	if out, err := rmiCmd.CombinedOutput(); err != nil {
-		return errors.Wrap(err, errors.ErrRegistry, "failed to remove docker image").
+		return errors.Wrap(err, errors.ErrRegistry, "failed to remove "+engine+" image").
 			WithDetails(map[string]interface{}{
 				"output": string(out),
 				"image":  formatDockerRef(ref),

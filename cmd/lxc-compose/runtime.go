@@ -110,24 +110,27 @@ func prepared(result *oci.ConvertResult) preparedTemplate {
 	return preparedTemplate{OSTemplate: "local:vztmpl/" + filepath.Base(result.OutputPath), InitCmd: result.InitWrapperPath}
 }
 
+// serviceRuntime validates the user-supplied runtime without preparing an image.
+func serviceRuntime(name string, svc common.Container) (oci.RuntimeOverrides, []oci.RuntimeNetwork, error) {
+	overrides := oci.RuntimeOverrides{Command: svc.Command, Entrypoint: svc.Entrypoint, Env: svc.Env, Environment: svc.Environment}
+	network := serviceNetwork(svc.Network)
+	if _, err := oci.ResolveRuntime(oci.RuntimeConfig{Network: network}, overrides); err != nil {
+		return overrides, nil, fmt.Errorf("service %q: %w", name, err)
+	}
+	if svc.Image == "" {
+		return overrides, nil, fmt.Errorf("service %q requires an image", name)
+	}
+	return overrides, network, nil
+}
+
 // prepareServiceTemplate isolates each effective runtime configuration in its own
 // archive. Empty env maps add no values; neither nil nor empty clears image Env.
 func prepareServiceTemplate(name string, svc common.Container, force bool) (preparedTemplate, error) {
-	overrides := oci.RuntimeOverrides{Command: svc.Command, Entrypoint: svc.Entrypoint, Env: svc.Env, Environment: svc.Environment}
-	if err := overrides.Validate(); err != nil {
-		return preparedTemplate{}, fmt.Errorf("service %q: %w", name, err)
-	}
-	network := serviceNetwork(svc.Network)
-	if _, err := oci.ResolveRuntime(oci.RuntimeConfig{Network: network}, overrides); err != nil {
-		return preparedTemplate{}, fmt.Errorf("service %q: %w", name, err)
+	overrides, network, err := serviceRuntime(name, svc)
+	if err != nil {
+		return preparedTemplate{}, err
 	}
 	hasOverrides := svc.Command != nil || svc.Entrypoint != nil || len(svc.Env) != 0 || len(svc.Environment) != 0 || (!isProxmoxVolid(svc.Image) && network != nil)
-	if svc.Image == "" {
-		if hasOverrides {
-			return preparedTemplate{}, fmt.Errorf("service %q requires an image for runtime overrides", name)
-		}
-		return preparedTemplate{}, nil
-	}
 	if isProxmoxVolid(svc.Image) && !hasOverrides {
 		return preparedTemplate{OSTemplate: svc.Image}, nil
 	}

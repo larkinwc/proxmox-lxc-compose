@@ -1,6 +1,7 @@
 package proxmox
 
 import (
+	"encoding/json"
 	"fmt"
 	"os"
 	"os/exec"
@@ -266,6 +267,36 @@ func parseStatus(out string) Status {
 	default:
 		return StatusUnknown
 	}
+}
+
+// ClusterGuests reads stdout separately: pvesh may emit warnings on stderr.
+// Never fall back to local inventory if the cluster view is unavailable.
+func (b *PCTBackend) ClusterGuests() (map[int]ClusterGuest, error) {
+	out, err := execCommand("pvesh", "get", "/cluster/resources", "--type", "vm", "--output-format", "json").Output()
+	if err != nil {
+		if exit, ok := err.(*exec.ExitError); ok {
+			return nil, fmt.Errorf("pvesh get /cluster/resources: %w: %s", err, strings.TrimSpace(string(exit.Stderr)))
+		}
+		return nil, fmt.Errorf("pvesh get /cluster/resources: %w", err)
+	}
+	var guests []ClusterGuest
+	if err := json.Unmarshal(out, &guests); err != nil {
+		return nil, fmt.Errorf("invalid pvesh cluster inventory: %w", err)
+	}
+	if guests == nil {
+		return nil, fmt.Errorf("pvesh returned null cluster inventory")
+	}
+	byID := make(map[int]ClusterGuest, len(guests))
+	for _, guest := range guests {
+		if guest.VMID <= 0 || guest.Node == "" || (guest.Type != "lxc" && guest.Type != "qemu") {
+			return nil, fmt.Errorf("invalid guest in pvesh cluster inventory: %+v", guest)
+		}
+		if _, duplicate := byID[guest.VMID]; duplicate {
+			return nil, fmt.Errorf("duplicate VMID %d in pvesh cluster inventory", guest.VMID)
+		}
+		byID[guest.VMID] = guest
+	}
+	return byID, nil
 }
 
 // List combines pct's container inventory with LXC's actual freezer states.

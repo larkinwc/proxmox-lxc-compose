@@ -9,9 +9,6 @@ import (
 	"strings"
 )
 
-// dockerExec is the indirection point for running docker; tests override it.
-var dockerExec = exec.Command
-
 // ConvertResult describes the outcome of an OCI->LXC conversion.
 type ConvertResult struct {
 	// OutputPath is the gzip-compressed LXC template tarball.
@@ -25,7 +22,7 @@ type ConvertResult struct {
 	PostProcess PostProcessResult
 }
 
-// imageInspect is the subset of `docker inspect` output we consume.
+// imageInspect is the common subset of Docker and Podman image metadata.
 type imageInspect struct {
 	Config struct {
 		Entrypoint []string `json:"Entrypoint"`
@@ -36,17 +33,19 @@ type imageInspect struct {
 }
 
 // inspectImage returns the image's default process, environment and directory.
-func inspectImage(image string) (RuntimeConfig, error) {
-	out, err := dockerExec("docker", "inspect", image).Output()
+func inspectImage(engine, image string) (RuntimeConfig, error) {
+	inspect := execCommand(engine, "image", "inspect", image)
+	inspect.Stderr = os.Stderr
+	out, err := inspect.Output()
 	if err != nil {
-		return RuntimeConfig{}, fmt.Errorf("failed to inspect image %q: %w", image, err)
+		return RuntimeConfig{}, fmt.Errorf("%s failed to inspect image %q: %w", engine, image, err)
 	}
 	var inspects []imageInspect
 	if err := json.Unmarshal(out, &inspects); err != nil {
-		return RuntimeConfig{}, fmt.Errorf("failed to parse docker inspect output: %w", err)
+		return RuntimeConfig{}, fmt.Errorf("failed to parse %s image inspect output: %w", engine, err)
 	}
 	if len(inspects) == 0 {
-		return RuntimeConfig{}, fmt.Errorf("docker inspect returned no entries for %q", image)
+		return RuntimeConfig{}, fmt.Errorf("%s image inspect returned no entries for %q", engine, image)
 	}
 	config := inspects[0].Config
 	runtime := RuntimeConfig{Entrypoint: config.Entrypoint, Command: config.Cmd, WorkingDir: config.WorkingDir, Environment: map[string]string{}}
@@ -69,8 +68,12 @@ func ConvertOCIToLXC(imageName, outputPath string, overrides RuntimeOverrides) (
 	if err := overrides.Validate(); err != nil {
 		return nil, err
 	}
-	if _, err := exec.LookPath("docker"); err != nil {
-		return nil, fmt.Errorf("docker is not installed: %w", err)
+	engine, err := resolveEngine()
+	if err != nil {
+		return nil, err
+	}
+	if engine == "podman" {
+		imageName = podmanImage(imageName)
 	}
 
 	// Proxmox/pveam expect a compressed archive; enforce a .tar.gz name.
@@ -83,15 +86,15 @@ func ConvertOCIToLXC(imageName, outputPath string, overrides RuntimeOverrides) (
 	}
 
 	// Pull the image.
-	pull := dockerExec("docker", "pull", imageName)
+	pull := execCommand(engine, "pull", imageName)
 	pull.Stdout = os.Stdout
 	pull.Stderr = os.Stderr
 	if err := pull.Run(); err != nil {
-		return nil, fmt.Errorf("failed to pull image %q: %w", imageName, err)
+		return nil, fmt.Errorf("%s failed to pull image %q: %w", engine, imageName, err)
 	}
 
 	// Capture and resolve image defaults before creating the rootfs.
-	defaults, err := inspectImage(imageName)
+	defaults, err := inspectImage(engine, imageName)
 	if err != nil {
 		return nil, err
 	}
@@ -101,16 +104,20 @@ func ConvertOCIToLXC(imageName, outputPath string, overrides RuntimeOverrides) (
 	}
 
 	// Create a container so we can export a flattened filesystem.
-	createOut, err := dockerExec("docker", "create", imageName).Output()
+	create := execCommand(engine, "create", imageName)
+	create.Stderr = os.Stderr
+	createOut, err := create.Output()
 	if err != nil {
-		return nil, fmt.Errorf("failed to create container: %w", err)
+		return nil, fmt.Errorf("%s failed to create container: %w", engine, err)
 	}
 	containerID := strings.TrimSpace(string(createOut))
 	if containerID == "" {
-		return nil, fmt.Errorf("docker create returned empty container id")
+		return nil, fmt.Errorf("%s create returned empty container id", engine)
 	}
 	defer func() {
-		_ = dockerExec("docker", "rm", "-f", containerID).Run()
+		if err := execCommand(engine, "rm", "-f", "-v", containerID).Run(); err != nil {
+			fmt.Fprintf(os.Stderr, "warning: failed to remove temporary %s container %s: %v\n", engine, containerID, err)
+		}
 	}()
 
 	// Work in a temp directory: export -> extract -> post-process -> repack.
@@ -125,8 +132,8 @@ func ConvertOCIToLXC(imageName, outputPath string, overrides RuntimeOverrides) (
 		return nil, fmt.Errorf("failed to create rootfs dir: %w", err)
 	}
 
-	// Stream `docker export` straight into `tar -x` to avoid a large temp file.
-	if err := exportAndExtract(containerID, rootfs); err != nil {
+	// Stream the flattened filesystem directly into the confined extractor.
+	if err := exportAndExtract(engine, containerID, rootfs); err != nil {
 		return nil, err
 	}
 
@@ -150,15 +157,15 @@ func ConvertOCIToLXC(imageName, outputPath string, overrides RuntimeOverrides) (
 }
 
 // exportAndExtract confines even adversarial exported archive paths to dest.
-func exportAndExtract(containerID, dest string) error {
-	export := dockerExec("docker", "export", containerID)
+func exportAndExtract(engine, containerID, dest string) error {
+	export := execCommand(engine, "export", containerID)
 	pipe, err := export.StdoutPipe()
 	if err != nil {
-		return fmt.Errorf("pipe docker export: %w", err)
+		return fmt.Errorf("pipe %s export: %w", engine, err)
 	}
 	export.Stderr = os.Stderr
 	if err := export.Start(); err != nil {
-		return fmt.Errorf("start docker export: %w", err)
+		return fmt.Errorf("start %s export: %w", engine, err)
 	}
 	err = extractTar(pipe, dest)
 	if err != nil {
@@ -169,7 +176,7 @@ func exportAndExtract(containerID, dest string) error {
 		return fmt.Errorf("extract container filesystem: %w", err)
 	}
 	if waitErr != nil {
-		return fmt.Errorf("export container: %w", waitErr)
+		return fmt.Errorf("%s export container: %w", engine, waitErr)
 	}
 	return nil
 }
@@ -193,7 +200,7 @@ func packGzip(rootfs, outputPath string) error {
 	}()
 
 	// Use the system tar with gzip for correct sparse/xattr handling.
-	tarCmd := dockerExec("tar", "-cz", "-C", rootfs, ".")
+	tarCmd := exec.Command("tar", "-cz", "-C", rootfs, ".")
 	tarCmd.Stdout = out
 	tarCmd.Stderr = os.Stderr
 	if err := tarCmd.Run(); err != nil {

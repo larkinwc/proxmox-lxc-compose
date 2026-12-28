@@ -277,6 +277,26 @@ func TestPCTFreezerFailure(t *testing.T) {
 	}
 }
 
+func TestClusterGuests(t *testing.T) {
+	_, restore := mockExec(`[{"vmid":100,"node":"one","type":"lxc"},{"vmid":101,"node":"two","type":"qemu","template":1}]`, false)
+	defer restore()
+	guests, err := NewPCTBackend().ClusterGuests()
+	if err != nil || guests[100].Node != "one" || guests[101].Type != "qemu" || guests[101].Node != "two" {
+		t.Fatalf("expected both nodes and VM types, got %+v, %v", guests, err)
+	}
+}
+
+func TestClusterGuestsRejectsIncompleteInventory(t *testing.T) {
+	for _, out := range []string{"", "null", "not json", `[{"vmid":101,"node":"one","type":"lxc"},{}]`} {
+		_, restore := mockExec(out, out == "")
+		guests, err := NewPCTBackend().ClusterGuests()
+		restore()
+		if err == nil || guests != nil {
+			t.Fatalf("unsafe inventory %q accepted: %+v, %v", out, guests, err)
+		}
+	}
+}
+
 func TestPCTListMixedStates(t *testing.T) {
 	orig := execCommand
 	t.Cleanup(func() { execCommand = orig })

@@ -14,6 +14,8 @@ type fakeBackend struct {
 	status   map[int]proxmox.Status
 	names    map[int]string
 	initCmds map[int]string
+	guests   map[int]proxmox.ClusterGuest
+	guestErr error
 }
 
 func newFakeBackend() *fakeBackend {
@@ -100,6 +102,10 @@ func (f *fakeBackend) Status(vmid int) (proxmox.Status, error) {
 		return proxmox.StatusUnknown, err
 	}
 	return f.status[vmid], nil
+}
+
+func (f *fakeBackend) ClusterGuests() (map[int]proxmox.ClusterGuest, error) {
+	return f.guests, f.guestErr
 }
 
 func (f *fakeBackend) List() ([]proxmox.ContainerInfo, error) {

@@ -12,7 +12,8 @@ auto-allocated VMIDs, and OCI images are converted to LXC templates on demand.
 - **Docker-compose style YAML** describing one or more LXC services.
 - **`up` / `down` / `ps` / `pause` / `unpause`** lifecycle commands driven
   through the Proxmox `pct` CLI.
-- **Automatic VMID allocation** with a persisted service→VMID mapping.
+- **Cluster-wide VMID allocation** with a persisted service→VMID mapping and
+  a read-only `up --dry-run` preview.
 - **OCI image support**: any `image:` that isn't a Proxmox template volid is
   auto-converted to an LXC template on `up` (cached, refreshable). Image process
   defaults can be overridden per service without changing the shared image cache.
@@ -32,8 +33,8 @@ auto-allocated VMIDs, and OCI images are converted to LXC templates on demand.
 
 - A Proxmox VE node (the `up`/`down`/`ps`/`pause`/`unpause` commands must run
   **on** the node as root)
-- Docker only when converting OCI images; existing Proxmox templates do not
-  require Docker
+- Docker or Podman for OCI conversion and registry operations. Native Proxmox
+  templates need neither.
 - Go 1.23 or later only when building from source, not for binary installation
 
 ## Proxmox Integration
@@ -46,10 +47,29 @@ behind the same `proxmox.Backend` interface).
 ### VMID mapping
 
 Proxmox addresses containers by a numeric **VMID**, while compose files name
-services. On `up`, each service is auto-allocated the next free VMID (starting
-at 100) and the `name -> vmid` mapping is persisted to
-`~/.lxc-compose/vmids.json`. Subsequent commands (`down`, `pause`, `ps`, ...)
-reuse that mapping so a service always maps to the same container.
+services. On `up`, new services get the lowest free VMID starting at 100.
+`pvesh get /cluster/resources --type vm` accounts for LXC containers, QEMU
+VMs and templates across all nodes, including stopped guests. `pct list` and
+saved mappings also reserve IDs. If the cluster lookup fails, `up` stops
+rather than guessing. Lifecycle commands still operate on local containers only.
+
+The `name -> vmid` mapping is saved in `~/.lxc-compose/vmids.json`. If an ID
+is now owned by a VM or a container on another node, `up` reports the owner
+instead of remapping or replacing it. Check for migration before retrying.
+
+### Preview changes
+
+```bash
+lxc-compose up --dry-run
+lxc-compose up -f stack.yml --dry-run --recreate web
+```
+
+The preview lists each selected service, proposed VMID and action. It checks
+local ownership, cluster inventory and configuration drift just like `up`.
+For a replacement it warns about managed disk deletion and shows changed
+field names when available, not environment values. It does not write state,
+reserve IDs, pull images or check template availability. Another deployment
+can claim an ID between preview and creation.
 
 ### Repeatable lifecycle and recreation
 
@@ -232,11 +252,8 @@ sudo make install          # or: make build && sudo mv lxc-compose /usr/local/bi
 lxc-compose version
 ```
 
-> **Release cutover:** older releases through v1.0.6 contain a
-> `proxmox-lxc-compose` binary and differently named archives/checksums. This
-> installer targets the new `lxc-compose` release layout and requires a new
-> release published with the configuration in this checkout. It cannot install
-> v1.0.6; do not use the quick-install command until the new release is published.
+> The installer requires the `lxc-compose` archive layout introduced in
+> v1.0.7. Build from source for changes not yet included in a release.
 
 ## Configuration
 
@@ -264,7 +281,8 @@ The tool includes an intelligent caching system for OCI images:
 ## Usage
 
 ```bash
-# Start containers
+# Preview before starting containers
+lxc-compose up --dry-run
 lxc-compose up
 
 # Stop containers
@@ -299,17 +317,29 @@ lxc-compose template rm [template]
 lxc-compose convert nginx:alpine -o templates/nginx.tar.gz
 ```
 
-This pulls the image with Docker, flattens its filesystem, applies the
+`convert`, automatic conversion on `up`, and registry operations select the
+first engine available on `PATH`: Docker, then Podman. Set
+`LXC_COMPOSE_OCI_ENGINE` to `docker` or `podman` to require one, or `auto`
+for the default. A failed command does not switch engines. Podman conversion
+resolves short names like `nginx:alpine` to `docker.io/library/nginx:alpine`
+without an interactive registry prompt. Use a fully qualified name for other registries.
+
+```bash
+LXC_COMPOSE_OCI_ENGINE=podman lxc-compose convert nginx:alpine -o templates/nginx.tar.gz
+LXC_COMPOSE_OCI_ENGINE=podman lxc-compose up
+```
+
+Conversion pulls the image, flattens its filesystem, applies the
 OCI→LXC compatibility fixes described below, and writes a gzip-compressed
 LXC template that Proxmox (`pct` / `pveam`) can provision from.
 
 #### What the converter does
 
 OCI images and LXC containers differ in several ways that prevent a raw
-`docker export` from "just working" as an LXC template. The converter
+filesystem export from working as an LXC template. The converter
 bridges these gaps automatically:
 
-1. **Real gzip output.** `docker export` produces an *uncompressed* tar.
+1. **Real gzip output.** Both engines export an *uncompressed* tar.
    Proxmox expects a compressed archive, so the converter repacks the
    rootfs as a genuine `.tar.gz` (the output name is normalized to end in
    `.tar.gz`).
@@ -318,9 +348,9 @@ bridges these gaps automatically:
    those targets aren't writable the way they are under Docker, which
    makes daemons like nginx abort with "Permission denied". The converter
    replaces these symlinks with regular files.
-3. **Entrypoint / command.** A Docker image's `CMD`/`ENTRYPOINT` is
+3. **Entrypoint / command.** An OCI image's `CMD`/`ENTRYPOINT` is
    metadata, not a service, so a normal LXC init never starts it. The
-   converter captures the image's entrypoint+command via `docker inspect`
+   converter captures the image's entrypoint+command via `image inspect`
    and generates a small init wrapper
    (`/usr/local/bin/lxc-compose-init.sh`) that reproduces it under LXC.
 4. **Networking.** Docker configures networking externally. The wrapper
@@ -371,9 +401,7 @@ bridge unless the compose file specifies its own network configuration.
 > command as a normal service (e.g. an OpenRC/systemd unit) inside the
 > image and omit the init wrapper.
 
-> **Note:** conversion requires Docker to be installed on the machine
-> running `lxc-compose` (the Proxmox node), and currently targets
-> Alpine/Debian-family images.
+> **Note:** conversion currently targets Alpine/Debian-family images.
 
 ### Configuration File (lxc-compose.yml)
 
@@ -429,7 +457,7 @@ services:
 
 > Only the fields in
 > [Compose → Proxmox field mapping](#compose--proxmox-field-mapping) take
-> effect. Fields like `command`, `environment`, `ports`, and the AppArmor/
+> effect. Fields like `ports`, `devices`, and the AppArmor/
 > SELinux/capability security knobs are parsed but not yet applied to Proxmox
 > containers (see [Limitations](#limitations)).
 
@@ -439,7 +467,7 @@ services:
 
 - Go 1.23 or higher (including the Go 1.23.0 toolchain)
 - Access to Proxmox system
-- Docker (for image conversion)
+- Docker or Podman (for image conversion)
 
 ### Testing
 
