@@ -8,24 +8,85 @@ import (
 	"regexp"
 	"strings"
 
+	"github.com/larkinwc/proxmox-lxc-compose/pkg/common"
 	"github.com/larkinwc/proxmox-lxc-compose/pkg/proxmox"
 	"github.com/spf13/cobra"
 )
 
 var configFile, projectName string
 
-// Keep -f local to Compose commands: logs -f already means --follow.
-func addComposeCommand(cmd *cobra.Command) {
-	cmd.Flags().StringVarP(&configFile, "file", "f", "", "Compose file (default lxc-compose.yml)")
+// A last-file-wins override would silently omit the first file's settings.
+type composeFileFlag string
+
+func (f *composeFileFlag) String() string { return string(*f) }
+func (*composeFileFlag) Type() string     { return "string" }
+
+func (f *composeFileFlag) Set(value string) error {
+	if value == "" || *f != "" {
+		return fmt.Errorf("specify exactly one Compose file; merging files is not supported")
+	}
+	*f = composeFileFlag(value)
+	return nil
+}
+
+// Parsing root flags separately lets "-f stack.yml logs -f" select a file
+// before the command while preserving the conventional follow shorthand.
+func composeFlags(cmd *cobra.Command) {
+	short := "f"
+	if cmd.Name() == "logs" {
+		short = ""
+	}
+	cmd.Flags().VarP((*composeFileFlag)(&configFile), "file", short, "Compose file (otherwise COMPOSE_FILE or automatic discovery)")
 	cmd.Flags().StringVarP(&projectName, "project-name", "p", "", "Project name (default derived from file path; legacy for pre-project state)")
+}
+
+func addComposeCommand(cmd *cobra.Command) {
+	composeFlags(cmd)
 	rootCmd.AddCommand(cmd)
 }
 
-func resolveConfigFile() string {
+func resolveConfigFile() (string, error) {
 	if configFile != "" {
-		return configFile
+		return configFile, nil
 	}
-	return "lxc-compose.yml"
+	if file := os.Getenv("COMPOSE_FILE"); file != "" {
+		if len(filepath.SplitList(file)) != 1 {
+			return "", fmt.Errorf("COMPOSE_FILE must specify one file; merging multiple Compose files is not supported")
+		}
+		return file, nil
+	}
+	dir, err := os.Getwd()
+	if err != nil {
+		return "", err
+	}
+	return discoverComposeFile(dir)
+}
+
+func discoverComposeFile(dir string) (string, error) {
+	for {
+		for _, name := range []string{"lxc-compose.yml", "lxc-compose.yaml", "compose.yaml", "compose.yml", "docker-compose.yaml", "docker-compose.yml"} {
+			path := filepath.Join(dir, name)
+			if _, err := os.Stat(path); err == nil {
+				return path, nil
+			} else if !os.IsNotExist(err) {
+				return "", fmt.Errorf("checking compose file: %w", err)
+			}
+		}
+		parent := filepath.Dir(dir)
+		if dir == parent {
+			// Keep file-less operations and doctor usable on a bare node.
+			return "lxc-compose.yml", nil
+		}
+		dir = parent
+	}
+}
+
+func loadProjectCompose() (*common.ComposeConfig, error) {
+	path, err := resolveConfigFile()
+	if err != nil {
+		return nil, err
+	}
+	return common.Load(path)
 }
 
 type project struct {
@@ -43,13 +104,21 @@ func namedProject(name string) project {
 	return project{Name: name, path: filepath.Join(filepath.Dir(vmidStorePath), "projects", name, "vmids.json")}
 }
 
-func currentProject() (project, error) {
-	name := projectName
-	if name == "" {
-		name = os.Getenv("LXC_COMPOSE_PROJECT_NAME")
+func explicitProjectName() string {
+	if projectName != "" {
+		return projectName
 	}
+	return envOr("LXC_COMPOSE_PROJECT_NAME", os.Getenv("COMPOSE_PROJECT_NAME"))
+}
+
+func currentProject() (project, error) {
+	name := explicitProjectName()
 	if name == "" {
-		path, err := filepath.Abs(resolveConfigFile())
+		file, err := resolveConfigFile()
+		if err != nil {
+			return project{}, err
+		}
+		path, err := filepath.Abs(file)
 		if err != nil {
 			return project{}, fmt.Errorf("resolve compose file path: %w", err)
 		}
@@ -179,7 +248,7 @@ func (p project) reservations(mappings map[string]int, services []string) ([]int
 				if _, taken := store.Lookup(id); taken {
 					return nil, fmt.Errorf("VMID %d for %s is also mapped by project %q; refusing to use it", id, name, other.Name)
 				}
-			} else if other.Name == "legacy" && projectName == "" && os.Getenv("LXC_COMPOSE_PROJECT_NAME") == "" {
+			} else if other.Name == "legacy" && explicitProjectName() == "" {
 				if _, exists := store.Get(name); exists {
 					return nil, fmt.Errorf("service %q has a pre-project mapping; use -p legacy to manage it or -p NAME for a separate project", name)
 				}

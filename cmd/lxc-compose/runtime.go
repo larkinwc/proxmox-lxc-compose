@@ -106,6 +106,54 @@ func saveRuntime(result *oci.ConvertResult) error {
 	return os.Rename(tmp.Name(), result.OutputPath+".json")
 }
 
+// Stage beside the cache so a failed pull leaves the last usable pair intact.
+func prepareCachedRuntime(path string, force bool, convert func(string) (*oci.ConvertResult, error)) (*oci.ConvertResult, error) {
+	if !force {
+		if result, ok := cachedRuntime(path); ok {
+			return result, nil
+		}
+	}
+	if err := os.MkdirAll(templateCacheDir, 0755); err != nil {
+		return nil, err
+	}
+	stage, err := os.MkdirTemp(templateCacheDir, ".refresh-")
+	if err != nil {
+		return nil, err
+	}
+	defer os.RemoveAll(stage)
+	archive := filepath.Join(stage, filepath.Base(path))
+	result, err := convert(archive)
+	if err != nil {
+		return nil, err
+	}
+	// Never pair newly published bytes with the previous runtime, even if
+	// interrupted between the archive and metadata renames.
+	if err := os.Remove(path + ".json"); err != nil && !os.IsNotExist(err) {
+		return nil, fmt.Errorf("invalidate cached runtime: %w", err)
+	}
+	if err := os.Rename(archive, path); err != nil {
+		return nil, fmt.Errorf("publish template: %w", err)
+	}
+	result.OutputPath = path
+	if err := saveRuntime(result); err != nil {
+		return nil, fmt.Errorf("save cached runtime: %w", err)
+	}
+	return result, nil
+}
+
+// Only image defaults belong in the base shared by pull and up.
+func prepareOCIBase(out io.Writer, name, image string, force bool) (*oci.ConvertResult, error) {
+	path := ociTemplatePath(image)
+	return prepareCachedRuntime(path, force, func(output string) (*oci.ConvertResult, error) {
+		fmt.Fprintf(out, "Pulling and converting OCI image %q for service %q...\n", image, name)
+		result, err := ociConvertFn(image, output, oci.RuntimeOverrides{})
+		if err != nil {
+			return nil, fmt.Errorf("convert image %q: %w", image, err)
+		}
+		return result, nil
+	})
+}
+
 func prepared(result *oci.ConvertResult) preparedTemplate {
 	return preparedTemplate{OSTemplate: "local:vztmpl/" + filepath.Base(result.OutputPath), InitCmd: result.InitWrapperPath}
 }
@@ -134,9 +182,6 @@ func prepareServiceTemplate(name string, svc common.Container, force bool) (prep
 	if isProxmoxVolid(svc.Image) && !hasOverrides {
 		return preparedTemplate{OSTemplate: svc.Image}, nil
 	}
-	if err := os.MkdirAll(templateCacheDir, 0755); err != nil {
-		return preparedTemplate{}, err
-	}
 
 	var defaults oci.RuntimeConfig
 	var source string
@@ -147,18 +192,9 @@ func prepareServiceTemplate(name string, svc common.Container, force bool) (prep
 			return preparedTemplate{}, err
 		}
 	} else {
-		basePath := ociTemplatePath(svc.Image)
-		base, ok := cachedRuntime(basePath)
-		if force || !ok {
-			fmt.Printf("Converting OCI image '%s' for service '%s'...\n", svc.Image, name)
-			var err error
-			base, err = ociConvertFn(svc.Image, basePath, oci.RuntimeOverrides{})
-			if err != nil {
-				return preparedTemplate{}, fmt.Errorf("convert image %q: %w", svc.Image, err)
-			}
-			if err := saveRuntime(base); err != nil {
-				return preparedTemplate{}, err
-			}
+		base, err := prepareOCIBase(os.Stdout, name, svc.Image, force)
+		if err != nil {
+			return preparedTemplate{}, err
 		}
 		if !hasOverrides {
 			return prepared(base), nil
@@ -191,17 +227,11 @@ func prepareServiceTemplate(name string, svc common.Container, force bool) (prep
 		Source  string
 		Runtime oci.RuntimeConfig
 	}{runtimeCacheVersion, svc.Image, fmt.Sprintf("%x", digest.Sum(nil)), runtime})
-	if !force {
-		if result, ok := cachedRuntime(outPath); ok {
-			return prepared(result), nil
-		}
-	}
-	result, err := oci.ConvertTemplateRuntime(source, outPath, runtime)
+	result, err := prepareCachedRuntime(outPath, force, func(output string) (*oci.ConvertResult, error) {
+		return oci.ConvertTemplateRuntime(source, output, runtime)
+	})
 	if err != nil {
 		return preparedTemplate{}, fmt.Errorf("service %q runtime: %w", name, err)
-	}
-	if err := saveRuntime(result); err != nil {
-		return preparedTemplate{}, err
 	}
 	return prepared(result), nil
 }

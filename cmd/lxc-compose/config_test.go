@@ -41,11 +41,13 @@ func TestConfigExamplesOffline(t *testing.T) {
 	}
 }
 
-func TestConfigSelectionQuietAndIgnoredSettings(t *testing.T) {
+func TestConfigSelectionQuietAndUnsupportedSettings(t *testing.T) {
 	file := writeComposeFile(t, `services:
   web:
     image: registry.example.org:5000/site/web:latest
     environment: {TOKEN: super-secret}
+  unsupported:
+    image: nginx
     volumes: ["/private:/secret"]
     security: {isolation: default, apparmor_profile: private-profile}
     network:
@@ -59,13 +61,17 @@ func TestConfigSelectionQuietAndIgnoredSettings(t *testing.T) {
 	if err != nil || strings.Count(out, "web") != 1 || strings.Contains(out, "db") {
 		t.Fatalf("summary %q, error %v", out, err)
 	}
+	_, _, unsupported := runOfflineConfig(t, file, true, "unsupported")
+	if unsupported == nil {
+		t.Fatal("quiet validation accepted unsupported settings")
+	}
 	for _, field := range []string{"volumes", "security.apparmor_profile", "network.port_forwards"} {
-		if strings.Count(warnings, field) != 1 {
-			t.Errorf("expected one warning for %s, got %q", field, warnings)
+		if !strings.Contains(unsupported.Error(), field) {
+			t.Errorf("missing unsupported setting %s: %v", field, unsupported)
 		}
 	}
 	for _, secret := range []string{"super-secret", "/private", "private-profile"} {
-		if strings.Contains(out+warnings, secret) {
+		if strings.Contains(out+warnings+unsupported.Error(), secret) {
 			t.Fatal("summary disclosed a service value")
 		}
 	}

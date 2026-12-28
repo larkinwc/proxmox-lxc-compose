@@ -3,49 +3,36 @@ package main
 import (
 	"fmt"
 
-	"github.com/larkinwc/proxmox-lxc-compose/pkg/common"
 	"github.com/larkinwc/proxmox-lxc-compose/pkg/proxmox"
-
 	"github.com/spf13/cobra"
 )
 
 var removeContainers bool
 
 func init() {
-	var downCmd = &cobra.Command{
-		Use:   "down [service...]",
+	downCmd := &cobra.Command{
+		Use:   "down [SERVICE...]",
 		Short: "Stop and optionally remove containers",
-		Long: `Stop containers defined in the lxc-compose.yml file.
+		Long: `Stop containers defined in the selected Compose file.
 If service names are provided, only those services will be stopped.
-Use --rm to also remove the containers.`,
+Use --rm to also remove the containers and their managed disks.`,
 		RunE: downCmdRunE,
 	}
 
+	addShutdownTimeout(downCmd)
 	downCmd.Flags().BoolVar(&removeContainers, "rm", false, "Remove containers after stopping")
 	addComposeCommand(downCmd)
 }
 
-func downCmdRunE(_ *cobra.Command, args []string) error {
-	compose, err := common.Load(resolveConfigFile())
-	if err != nil {
-		return err
+func downCmdRunE(cmd *cobra.Command, args []string) error {
+	if removeContainers {
+		return runLifecycle(cmd, args, removeAction)
 	}
-	services, err := selectedServices(compose, args)
-	if err != nil {
-		return err
-	}
+	return stopCmdRunE(cmd, args)
+}
 
-	lock, err := lockDeployments()
-	if err != nil {
-		return err
-	}
-	defer lock.Close()
+func removeServices(backend proxmox.Backend, services []string, timeout int) error {
 	inventory, err := loadInventory(services)
-	if err != nil {
-		return err
-	}
-	store, state, mappings := inventory.store, inventory.state, inventory.mappings
-	backend, err := newBackend()
 	if err != nil {
 		return err
 	}
@@ -57,62 +44,66 @@ func downCmdRunE(_ *cobra.Command, args []string) error {
 	for _, info := range infos {
 		existing[info.VMID] = info
 	}
-	// Reject unknown names, absent mappings and ownership mismatches for the
-	// entire request before stopping or removing its first service.
+	// Validate the entire selection before stopping a guest or clearing state.
 	for _, name := range services {
-		vmid, ok := mappings[name]
+		vmid, ok := inventory.mappings[name]
 		if !ok {
 			return fmt.Errorf("no VMID mapping found for service '%s' (was it started?)", name)
 		}
 		if info, exists := existing[vmid]; exists {
-			record, recorded := state.services[name]
-			if err := validateMappedContainer(name, vmid, info, record, recorded, mappings); err != nil {
+			record, recorded := inventory.state.services[name]
+			if err := validateMappedContainer(name, vmid, info, record, recorded, inventory.mappings); err != nil {
 				return err
 			}
-		} else if !removeContainers {
-			return fmt.Errorf("container '%s' (VMID %d) is missing", name, vmid)
+			if err := validateLifecycleState(name, info); err != nil {
+				return err
+			}
 		}
 	}
 
 	for _, name := range services {
-		vmid := mappings[name]
-		if _, exists := existing[vmid]; exists {
-			fmt.Printf("Shutting down container '%s' (VMID %d)...\n", name, vmid)
-			if err := backend.Shutdown(vmid); err != nil {
-				return fmt.Errorf("failed to stop container '%s': %w", name, err)
+		vmid := inventory.mappings[name]
+		if info, exists := existing[vmid]; exists {
+			if err := stopTarget(backend, name, info, timeout); err != nil {
+				return err
+			}
+			if err := destroyStopped(backend, inventory, name, vmid); err != nil {
+				return err
 			}
 		}
-
-		if removeContainers {
-			if _, exists := existing[vmid]; exists {
-				// Recheck the backend identity at the destructive boundary.
-				current, err := backend.List()
-				if err != nil {
-					return fmt.Errorf("failed to verify container '%s': %w", name, err)
-				}
-				for _, info := range current {
-					if info.VMID != vmid {
-						continue
-					}
-					record, recorded := state.services[name]
-					if err := validateMappedContainer(name, vmid, info, record, recorded, mappings); err != nil {
-						return err
-					}
-					fmt.Printf("Removing container '%s' (VMID %d)...\n", name, vmid)
-					if err := backend.Destroy(vmid); err != nil {
-						return fmt.Errorf("failed to remove container '%s': %w", name, err)
-					}
-					break
-				}
-			}
-			if err := state.remove(name); err != nil {
-				return fmt.Errorf("failed to remove deployment state for '%s': %w", name, err)
-			}
-			if err := store.Remove(name); err != nil {
-				return fmt.Errorf("failed to remove VMID mapping for '%s': %w", name, err)
-			}
+		if err := inventory.state.remove(name); err != nil {
+			return fmt.Errorf("failed to remove deployment state for '%s': %w", name, err)
+		}
+		if err := inventory.store.Remove(name); err != nil {
+			return fmt.Errorf("failed to remove VMID mapping for '%s': %w", name, err)
 		}
 	}
+	return nil
+}
 
+// Recheck identity and state at the destructive boundary, even if the guest
+// was already stopped during preflight.
+func destroyStopped(backend proxmox.Backend, inventory *projectInventory, name string, vmid int) error {
+	current, err := backend.List()
+	if err != nil {
+		return fmt.Errorf("failed to verify container '%s': %w", name, err)
+	}
+	for _, info := range current {
+		if info.VMID != vmid {
+			continue
+		}
+		record, recorded := inventory.state.services[name]
+		if err := validateMappedContainer(name, vmid, info, record, recorded, inventory.mappings); err != nil {
+			return err
+		}
+		if info.Status != proxmox.StatusStopped {
+			return fmt.Errorf("container '%s' (VMID %d) is not stopped; refusing to remove it", name, vmid)
+		}
+		fmt.Printf("Removing container '%s' (VMID %d)...\n", name, vmid)
+		if err := backend.Destroy(vmid); err != nil {
+			return fmt.Errorf("failed to remove container '%s': %w", name, err)
+		}
+		break
+	}
 	return nil
 }

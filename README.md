@@ -3,7 +3,7 @@
 A docker-compose like tool for managing LXC containers in Proxmox.
 
 ## Project Overview
-`lxc-compose` reads an `lxc-compose.yml` file and uses it to create, start,
+`lxc-compose` reads a Compose-style YAML file and uses it to create, start,
 stop, and inspect **Proxmox** LXC containers via the `pct` CLI. Services map to
 auto-allocated VMIDs, and OCI images are converted to LXC templates on demand.
 
@@ -13,7 +13,7 @@ auto-allocated VMIDs, and OCI images are converted to LXC templates on demand.
 - **`config` and `doctor`** for offline validation and live node checks.
 - **Project-scoped services** with `exec` by service name and a `ps` table
   showing live addresses, CPU, memory and disk usage.
-- **`up` / `down` / `ps` / `pause` / `unpause`** lifecycle commands driven
+- **`up` / `start` / `stop` / `restart` / `down` / `pause` / `unpause`** driven
   through the Proxmox `pct` CLI.
 - **Cluster-wide VMID allocation** with a persisted service→VMID mapping and
   a read-only `up --dry-run` preview.
@@ -27,14 +27,14 @@ auto-allocated VMIDs, and OCI images are converted to LXC templates on demand.
   and a standalone `convert` command.
 
 > **Scope note.** This tool targets **Proxmox** LXC (via `pct`), so it must run
-> on a Proxmox node. Some compose fields are accepted by the parser but **not**
-> yet applied to Proxmox containers — see
+> on a Proxmox node for live operations. Familiar CLI syntax does **not** mean
+> full Docker Compose compatibility. Unsupported settings fail validation; see
 > [Compose → Proxmox field mapping](#compose--proxmox-field-mapping) and
 > [Limitations](#limitations).
 
 ## Prerequisites
 
-- A Proxmox VE node for `doctor`, lifecycle, `ps` and `exec` commands. Run
+- A Proxmox VE node for `doctor`, lifecycle, `pull`, `logs`, `ps` and `exec`. Run
   these on the node as root. `config` works offline on a development machine.
 - Docker or Podman for OCI conversion and registry operations. Native Proxmox
   templates need neither.
@@ -47,10 +47,21 @@ lifecycle operations are executed through a pluggable backend; the default
 backend shells out to the Proxmox `pct` CLI (a REST API backend can be added
 behind the same `proxmox.Backend` interface).
 
+### Choose a Compose file
+
+Use `-f FILE` before or after a project command, or set `COMPOSE_FILE`.
+The flag takes precedence. Only one file is supported; files are not merged.
+Without either, the nearest directory containing a matching file wins,
+starting in the current directory and walking up to the filesystem root.
+Within each directory, precedence is `lxc-compose.yml`, `lxc-compose.yaml`,
+`compose.yaml`, `compose.yml`, `docker-compose.yaml`, then `docker-compose.yml`.
+All use the same [LXC schema](#compose--proxmox-field-mapping). No `.env`
+interpolation, port publishing, or Docker-style volume creation is implied.
+
 ### Validate before deploying
 
 ```bash
-lxc-compose config -f stack.yml          # offline; lists services and warnings
+lxc-compose -f stack.yml config          # offline; lists validated services
 lxc-compose config -f stack.yml -q web   # errors only; useful in CI
 lxc-compose doctor -f stack.yml          # on the target Proxmox node
 lxc-compose up -f stack.yml --dry-run
@@ -58,8 +69,9 @@ lxc-compose up -f stack.yml --dry-run
 
 `config` checks a single YAML document and rejects duplicate or unknown keys.
 It validates the selected services' images, resource sizes, mount targets,
-network settings and runtime overrides. It warns about accepted settings that
-`up` ignores. No VMID state, Proxmox installation, registry or template is
+network settings and runtime overrides. `config`, `pull` and `up` (including
+`--dry-run`) reject unsupported settings before fetching images or contacting
+Proxmox. For offline validation, no VMID state, registry or template is
 needed. The optional `version` field is accepted.
 
 `doctor` checks dependencies, cluster inventory and quorum, local storage
@@ -76,7 +88,8 @@ short hash of its absolute path. Two files can both define `web` without
 sharing a VMID, even in the same directory. Use the same `-f` on subsequent
 commands, or choose a stable project name from the beginning with
 `-p NAME` (`--project-name`). The flag overrides `LXC_COMPOSE_PROJECT_NAME`,
-which overrides the path default. Moving a file changes its default project;
+which overrides `COMPOSE_PROJECT_NAME`, then the path default.
+Moving a file changes its default project;
 use the original project name from `ps --all` with `-p` to keep managing it.
 
 ```bash
@@ -92,6 +105,29 @@ all commands managing those guests. A matching legacy service blocks an
 implicit new deployment to prevent accidental duplication. To intentionally
 create a separate copy, give it a different explicit project name. No existing
 mappings are moved or adopted automatically.
+
+### Everyday commands
+
+```bash
+lxc-compose -p staging up -d
+lxc-compose -p staging stop web
+lxc-compose -p staging start web
+lxc-compose -p staging restart -t 30 web
+lxc-compose -p staging pull web
+```
+
+`up` always runs detached; `-d` makes that explicit. `start`, `stop` and
+`restart` operate on existing guests without applying configuration changes.
+Omit service names to select all services in the file. Starting an already
+running guest or stopping a stopped one does nothing. Restart starts a stopped
+guest. Unpause frozen guests first. `stop`, `restart` and `down` allow
+`-t/--timeout SECONDS` (default 10) before Proxmox can force a stop.
+
+**`down` stops only.** Use `down --rm` only when you intend to destroy the
+containers and their managed disks. `pull` refreshes the shared LXC template
+cache once per distinct selected OCI image, skipping native templates. It
+does not change existing guests or their VMIDs. `restart` will not deploy a
+new image; review `up --dry-run --recreate SERVICE` and back up data first.
 
 ### Inspect and run commands
 
@@ -114,6 +150,22 @@ environment. Standard input, output, error and the process exit status are
 passed through. Only a running local guest matching the project's service
 mapping is eligible. `exec`, `pause`, `unpause` and `ps` need only the
 project identity, not the contents of the compose file.
+
+### Read service logs
+
+```bash
+lxc-compose logs --since 30m --timestamps db
+lxc-compose -f stack.yml logs -f --tail 50 web
+lxc-compose logs -f --log-file /var/log/nginx/access.log web
+```
+
+`logs` runs `journalctl` inside the project's running guests via `pct exec`.
+Omit names to stream all services in the file, with service prefixes when
+reading more than one. `--since` accepts a duration or RFC3339 timestamp.
+For a guest without journald, use `--log-file` to read an absolute **guest**
+path with `tail`; `--since` and `--timestamps` are journal-only. These sources
+do not capture arbitrary OCI stdout/stderr. Use `--file` or put `-f FILE`
+before `logs` to select a compose file: after `logs`, `-f` means follow.
 
 ### VMID mapping
 
@@ -255,10 +307,13 @@ above.
 
 ### Limitations
 
-The parser accepts these fields, but `up` does **not** yet apply them to
-Proxmox containers:
+If upgrading from v1.1.0, run `config` before deploying. Settings that
+would previously have been ignored now block deployment, including:
 
-- `ports` / `network.port_forwards` (no port forwarding), `devices`.
+- `volumes` (use `storage.mounts`), `storage.backend`, `storage.auto_mount`,
+  mount `type` and mount options other than `ro` or `readonly`.
+- `ports`, `network.port_forwards`, `devices`, bandwidth settings, network
+  hostname overrides, and legacy interface fields shadowed by `interfaces`.
 - `security.apparmor_profile`, `selinux_context`, `seccomp_profile`, and
   individual Linux `capabilities`.
 
@@ -358,16 +413,16 @@ The tool includes an intelligent caching system for OCI images:
 lxc-compose config
 lxc-compose doctor
 lxc-compose up --dry-run
-lxc-compose up
+lxc-compose up -d
 
-# Stop containers
+# Stop containers without removing them
 lxc-compose down
 
 # View container status
 lxc-compose ps
 
-# View container logs
-lxc-compose logs [container_name]
+# Follow a service journal
+lxc-compose logs -f web
 
 # Refresh OCI images and explicitly replace existing containers
 lxc-compose up --pull --recreate
@@ -471,8 +526,8 @@ bridge unless the compose file specifies its own network configuration.
 > **Init mechanism & fallback.** The primary mechanism is the LXC init
 > command (`lxc.init.cmd`) pointing at the generated wrapper. Because the
 > wrapper becomes PID 1 (rather than a full init), `lxc-compose down`
-> shuts containers down with `pct shutdown --forceStop` so they always
-> stop cleanly. For images you'd rather run under a real init, install the
+> uses `pct shutdown --forceStop`. If the application does not shut down
+> within the timeout, it is forcibly stopped. To use a real init, install the
 > command as a normal service (e.g. an OpenRC/systemd unit) inside the
 > image and omit the init wrapper.
 
@@ -532,9 +587,7 @@ services:
 
 > Only the fields in
 > [Compose → Proxmox field mapping](#compose--proxmox-field-mapping) take
-> effect. Fields like `ports`, `devices`, and the AppArmor/
-> SELinux/capability security knobs are parsed but not yet applied to Proxmox
-> containers (see [Limitations](#limitations)).
+> effect. Unsupported settings block deployment (see [Limitations](#limitations)).
 
 ## Development
 
