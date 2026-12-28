@@ -44,6 +44,7 @@ func configCmdRunE(cmd *cobra.Command, args []string) error {
 	if err != nil {
 		return err
 	}
+	services = compose.DependencyOrder(services)
 	for _, name := range services {
 		if _, err := validateService(name, compose.Services[name]); err != nil {
 			return err
