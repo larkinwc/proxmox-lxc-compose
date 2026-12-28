@@ -33,6 +33,8 @@ func setupBackendTest(t *testing.T) (*fakeBackend, func()) {
 	origProject := projectName
 	projectName = "test"
 	t.Setenv("LXC_COMPOSE_PROJECT_NAME", "")
+	t.Setenv("COMPOSE_PROJECT_NAME", "")
+	t.Setenv("COMPOSE_FILE", "")
 	origConvertFn := ociConvertFn
 	origCacheDir := templateCacheDir
 	origReadiness := templateReadinessFn
@@ -43,10 +45,9 @@ func setupBackendTest(t *testing.T) (*fakeBackend, func()) {
 	// Lifecycle tests use valid local archives, without Docker or host storage.
 	templateCacheDir = t.TempDir()
 	templateReadinessFn = func(string) error { return nil }
-	ociConvertFn = func(image, _ string, _ oci.RuntimeOverrides) (*oci.ConvertResult, error) {
+	ociConvertFn = func(_, path string, _ oci.RuntimeOverrides) (*oci.ConvertResult, error) {
 		runtime := oci.RuntimeConfig{Command: []string{"/bin/sh"}, Network: []oci.RuntimeNetwork{}}
-		archive := seedImageRuntime(t, image, runtime)
-		return &oci.ConvertResult{OutputPath: archive, Runtime: runtime, InitWrapperPath: oci.InitWrapperPath}, nil
+		return packTestRuntime(t, path, runtime), nil
 	}
 
 	cleanup := func() {

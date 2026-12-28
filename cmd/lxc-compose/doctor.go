@@ -286,7 +286,11 @@ func doctorCmdRunE(cmd *cobra.Command, _ []string) error {
 	ctx, cancel := context.WithTimeout(cmd.Context(), 45*time.Second)
 	defer cancel()
 	d := doctor{ctx: ctx, out: cmd.OutOrStdout()}
-	n := d.requirements(resolveConfigFile(), configFile != "" || cmd.Flags().Changed("file"))
+	path, err := resolveConfigFile()
+	if err != nil {
+		return err
+	}
+	n := d.requirements(path, configFile != "" || os.Getenv("COMPOSE_FILE") != "" || cmd.Flags().Changed("file"))
 	d.dependencies(n)
 	node := d.cluster()
 	if len(n.rootGiB) > 0 {

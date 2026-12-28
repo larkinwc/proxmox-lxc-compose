@@ -5,7 +5,6 @@ import (
 	"strings"
 	"text/tabwriter"
 
-	"github.com/larkinwc/proxmox-lxc-compose/pkg/common"
 	"github.com/larkinwc/proxmox-lxc-compose/pkg/proxmox"
 
 	"github.com/spf13/cobra"
@@ -15,16 +14,17 @@ func init() {
 	var upCmd = &cobra.Command{
 		Use:   "up [service...]",
 		Short: "Create and start containers",
-		Long: `Create and start all services in lxc-compose.yml or just the named services.
+		Long: `Create and start all services or just the named services in detached mode.
 Preview proposed VMIDs and actions with --dry-run. A preview does not reserve
 IDs, pull images, prepare templates, or change containers or saved state.
 Use LXC_COMPOSE_OCI_ENGINE=podman to prefer Podman over Docker.`,
 		Example: `  lxc-compose up --dry-run
-  lxc-compose up -f stack.yml web
+  lxc-compose -f stack.yml up -d web
   lxc-compose up --dry-run --recreate web`,
 		RunE: upCmdRunE,
 	}
 
+	upCmd.Flags().BoolP("detach", "d", true, "Run in the background (the default); use logs -f to follow output")
 	upCmd.Flags().Bool("force-convert", false, "Re-convert OCI images even if a cached template exists")
 	upCmd.Flags().Bool("pull", false, "Pull and re-convert OCI images, refreshing the cached template")
 	upCmd.Flags().Bool("recreate", false, "Destroy selected containers and their managed disks, then recreate at the same VMIDs")
@@ -33,7 +33,7 @@ Use LXC_COMPOSE_OCI_ENGINE=podman to prefer Podman over Docker.`,
 }
 
 func upCmdRunE(cmd *cobra.Command, args []string) error {
-	compose, err := common.Load(resolveConfigFile())
+	compose, err := loadProjectCompose()
 	if err != nil {
 		return err
 	}
@@ -44,11 +44,39 @@ func upCmdRunE(cmd *cobra.Command, args []string) error {
 	}
 	forceConvert, recreate, dryRun := false, false, false
 	if cmd != nil {
+		if detached, err := cmd.Flags().GetBool("detach"); err == nil && !detached {
+			return fmt.Errorf("attached up is not supported; use up -d followed by logs -f")
+		}
 		force, _ := cmd.Flags().GetBool("force-convert")
 		pull, _ := cmd.Flags().GetBool("pull")
 		forceConvert = force || pull
 		recreate, _ = cmd.Flags().GetBool("recreate")
 		dryRun, _ = cmd.Flags().GetBool("dry-run")
+	}
+
+	type servicePlan struct {
+		name     string
+		vmid     int
+		digest   string
+		fields   map[string]string
+		opts     proxmox.CreateOptions
+		template preparedTemplate
+		exists   bool
+		status   proxmox.Status
+	}
+	// Refuse unsafe or unsupported settings before touching state or the node.
+	plans := make([]servicePlan, len(services))
+	for i, name := range services {
+		svc := compose.Services[name]
+		opts, err := validateService(name, svc)
+		if err != nil {
+			return err
+		}
+		digest, fields, err := desiredConfigDigest(svc, opts)
+		if err != nil {
+			return fmt.Errorf("failed to fingerprint config for '%s': %w", name, err)
+		}
+		plans[i] = servicePlan{name: name, digest: digest, fields: fields, opts: opts}
 	}
 
 	if !dryRun {
@@ -87,28 +115,9 @@ func upCmdRunE(cmd *cobra.Command, args []string) error {
 		}
 	}
 
-	type servicePlan struct {
-		name     string
-		vmid     int
-		digest   string
-		fields   map[string]string
-		opts     proxmox.CreateOptions
-		template preparedTemplate
-		exists   bool
-		status   proxmox.Status
-	}
-	plans := make([]servicePlan, 0, len(services))
-	// Validate every selected service before changing any container or mapping.
-	for _, name := range services {
-		svc := compose.Services[name]
-		opts, err := validateService(name, svc)
-		if err != nil {
-			return err
-		}
-		digest, fields, err := desiredConfigDigest(svc, opts)
-		if err != nil {
-			return fmt.Errorf("failed to fingerprint config for '%s': %w", name, err)
-		}
+	for i := range plans {
+		plan := &plans[i]
+		name := plan.name
 		vmid, mapped := mappings[name]
 		info, exists := existing[vmid]
 		exists = mapped && exists
@@ -131,10 +140,10 @@ func upCmdRunE(cmd *cobra.Command, args []string) error {
 			if record.VMID != vmid {
 				return fmt.Errorf("service '%s' VMID mapping differs from recorded deployment; refusing to modify container", name)
 			}
-			if record.Digest != digest {
+			if record.Digest != plan.digest {
 				difference := "field-level differences unavailable in legacy deployment state"
 				if len(record.Fields) > 0 {
-					difference = "changed fields: " + strings.Join(changedDesiredFields(record.Fields, fields), ", ")
+					difference = "changed fields: " + strings.Join(changedDesiredFields(record.Fields, plan.fields), ", ")
 				}
 				return fmt.Errorf("desired configuration for service '%s' changed (%s); preview with up --dry-run --recreate before replacing managed disks", name, difference)
 			}
@@ -146,7 +155,7 @@ func upCmdRunE(cmd *cobra.Command, args []string) error {
 			vmid = store.NextFree(inUse)
 			inUse = append(inUse, vmid)
 		}
-		plans = append(plans, servicePlan{name: name, vmid: vmid, digest: digest, fields: fields, opts: opts, exists: exists, status: info.Status})
+		plan.vmid, plan.exists, plan.status = vmid, exists, info.Status
 	}
 	if dryRun {
 		out := cmd.OutOrStdout()

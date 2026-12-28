@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"fmt"
 	"io"
 	"sort"
@@ -70,7 +71,7 @@ func (f *fakeBackend) Stop(vmid int) error {
 	return nil
 }
 
-func (f *fakeBackend) Shutdown(vmid int) error { return f.Stop(vmid) }
+func (f *fakeBackend) Shutdown(vmid, _ int) error { return f.Stop(vmid) }
 
 func (f *fakeBackend) Suspend(vmid int) error {
 	if err := f.requireExists(vmid); err != nil {
@@ -99,7 +100,7 @@ func (f *fakeBackend) Destroy(vmid int) error {
 	return nil
 }
 
-func (f *fakeBackend) Exec(id int, argv []string, in io.Reader, out, stderr io.Writer) error {
+func (f *fakeBackend) Exec(_ context.Context, id int, argv []string, in io.Reader, out, stderr io.Writer) error {
 	if f.execFn == nil {
 		return fmt.Errorf("unexpected exec on VMID %d", id)
 	}

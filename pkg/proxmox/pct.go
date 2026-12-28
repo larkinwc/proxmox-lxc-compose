@@ -139,8 +139,8 @@ func (b *PCTBackend) Stop(vmid int) error {
 // it doesn't exit within the timeout. The fallback matters for converted OCI
 // images whose PID 1 is the application process (e.g. nginx) rather than a real
 // init that handles shutdown signals.
-func (b *PCTBackend) Shutdown(vmid int) error {
-	_, err := b.run("shutdown", strconv.Itoa(vmid), "--forceStop", "1", "--timeout", "10")
+func (b *PCTBackend) Shutdown(vmid, timeoutSeconds int) error {
+	_, err := b.run("shutdown", strconv.Itoa(vmid), "--forceStop", "1", "--timeout", strconv.Itoa(timeoutSeconds))
 	return err
 }
 

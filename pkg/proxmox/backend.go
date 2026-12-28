@@ -7,7 +7,10 @@
 // compose-style configuration into that model.
 package proxmox
 
-import "io"
+import (
+	"context"
+	"io"
+)
 
 // Status represents the runtime status of a Proxmox container.
 type Status string
@@ -43,8 +46,8 @@ type Backend interface {
 	Start(vmid int) error
 	// Stop forcibly stops a container.
 	Stop(vmid int) error
-	// Shutdown gracefully shuts down a container.
-	Shutdown(vmid int) error
+	// Shutdown requests a graceful shutdown, forcing a stop after timeoutSeconds.
+	Shutdown(vmid, timeoutSeconds int) error
 	// Suspend freezes guest processes in memory, without checkpointing.
 	Suspend(vmid int) error
 	// Resume unfreezes guest processes without restoring a checkpoint.
@@ -52,7 +55,7 @@ type Backend interface {
 	// Destroy removes a container and its disks.
 	Destroy(vmid int) error
 	// Exec runs argv directly inside a container and streams its standard I/O.
-	Exec(vmid int, argv []string, stdin io.Reader, stdout, stderr io.Writer) error
+	Exec(ctx context.Context, vmid int, argv []string, stdin io.Reader, stdout, stderr io.Writer) error
 	// Status returns the runtime status of a container.
 	Status(vmid int) (Status, error)
 	// List returns local containers, not remote guests or QEMU VMs.

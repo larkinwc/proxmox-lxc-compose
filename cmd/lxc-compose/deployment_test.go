@@ -41,7 +41,7 @@ func (b *guardedLifecycleBackend) Stop(id int) error {
 	}
 	return b.fakeBackend.Stop(id)
 }
-func (b *guardedLifecycleBackend) Shutdown(id int) error { return b.Stop(id) }
+func (b *guardedLifecycleBackend) Shutdown(id, _ int) error { return b.Stop(id) }
 func (b *guardedLifecycleBackend) Destroy(id int) error {
 	if b.blockDestroy {
 		return fmt.Errorf("destroy rejected")
@@ -272,15 +272,42 @@ func TestRepeatUpRecreatesMissingContainerAtMappedVMID(t *testing.T) {
 	assertDeploymentRecord(t, record)
 }
 
+func TestUnsupportedSettingsBlockUpBeforeNodeAccess(t *testing.T) {
+	_, cleanup := setupBackendTest(t)
+	defer cleanup()
+	proxmoxBackendFactory = func() (proxmox.Backend, error) {
+		t.Fatal("contacted node with unsupported settings")
+		return nil, nil
+	}
+	for _, tc := range []struct{ setting, field string }{
+		{`volumes: ["/secret:/data"]`, "volumes"},
+		{`storage: {mounts: [{source: /secret, target: /data, options: [rw]}]}`, "storage.mounts[0].options"},
+		{`storage: {backend: secret}`, "storage.backend"},
+		{`ports: [{host: 80, guest: 80}]`, "ports"},
+		{`network: {interfaces: [{dhcp: true}], bridge: secret}`, "network.bridge"},
+		{`network: {mtu: 1500}`, "network.mtu"},
+		{`network: {interfaces: [{bandwidth: {ingress_rate: secret}}]}`, "bandwidth"},
+		{`security: {apparmor_profile: secret}`, "security.apparmor_profile"},
+		{`security: {capabilities: [secret]}`, "security.capabilities"},
+		{`devices: [{source: /secret}]`, "devices"},
+	} {
+		configFile = writeComposeFile(t, nginxCompose+"  worker:\n    image: alpine\n    "+tc.setting+"\n")
+		for _, cmd := range []*cobra.Command{nil, recreationCommand(t)} {
+			err := upCmdRunE(cmd, nil)
+			if err == nil || !strings.Contains(err.Error(), tc.field) || strings.Contains(err.Error(), "secret") {
+				t.Errorf("%s: expected safe field-specific error, got %v", tc.setting, err)
+			}
+		}
+	}
+}
+
 func TestChangedDesiredConfigRequiresExplicitRecreation(t *testing.T) {
 	for _, suffix := range []string{
 		"    memory:\n      limit: 512M\n",
-		"    volumes: [\"/host:/guest\"]\n",
 		"    env: {TOKEN: changed}\n",
 		"    environment: {TOKEN: changed}\n",
 		"    command: []\n",
 		"    entrypoint: []\n",
-		"    security:\n      isolation: default\n      apparmor_profile: custom\n",
 	} {
 		t.Run(strings.ReplaceAll(suffix, "\n", ""), func(t *testing.T) {
 			fake, record := provisionWeb(t)

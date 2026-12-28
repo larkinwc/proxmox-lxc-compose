@@ -26,6 +26,7 @@ var (
 
 func init() {
 	cobra.OnInitialize(initConfig)
+	composeFlags(rootCmd)
 
 	rootCmd.PersistentFlags().StringVar(&cfgFile, "config", "", "config file (default is $HOME/.lxc-compose.yaml)")
 	rootCmd.PersistentFlags().BoolVar(&debugMode, "debug", false, "enable debug logging")
@@ -67,7 +68,8 @@ func initConfig() {
 var rootCmd = &cobra.Command{
 	Use:   "lxc-compose",
 	Short: "Manage Proxmox LXC containers from a Compose file",
-	Long: `Manage LXC services on this Proxmox node using lxc-compose.yml.
+	Long: `Manage LXC services on this Proxmox node. Discover lxc-compose, compose,
+or docker-compose YAML in this directory or a parent, or select a file with -f.
 Run 'lxc-compose config' offline, then 'lxc-compose doctor' on the node.
 Preview changes with 'lxc-compose up --dry-run'. Projects default to the
 compose file path. Use -p NAME to share a project across paths, or -p legacy
@@ -75,8 +77,9 @@ to access mappings from before project support.
 
 OCI images use Docker or Podman. Set LXC_COMPOSE_OCI_ENGINE to docker or
 podman to select one explicitly (default: auto, Docker first).`,
-	Version:      version,
-	SilenceUsage: true,
+	Version:          version,
+	SilenceUsage:     true,
+	TraverseChildren: true,
 }
 
 func main() {

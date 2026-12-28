@@ -52,7 +52,7 @@ func runExec(cmd *cobra.Command, args []string) error {
 	if info.Status != proxmox.StatusRunning {
 		return fmt.Errorf("service %q (VMID %d) is %s; exec requires a running container", name, info.VMID, info.Status)
 	}
-	err = backend.Exec(info.VMID, argv, cmd.InOrStdin(), cmd.OutOrStdout(), cmd.ErrOrStderr())
+	err = backend.Exec(cmd.Context(), info.VMID, argv, cmd.InOrStdin(), cmd.OutOrStdout(), cmd.ErrOrStderr())
 	if exit, ok := err.(*exec.ExitError); ok && exit.ExitCode() > 0 {
 		cmd.SilenceErrors = true
 		return &guestExit{exit}

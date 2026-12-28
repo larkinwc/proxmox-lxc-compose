@@ -84,6 +84,22 @@ func TestPCTCreateRequiresTemplate(t *testing.T) {
 	}
 }
 
+func TestPCTShutdownForcesStopAfterTimeout(t *testing.T) {
+	recorded, restore := mockExec("", false)
+	defer restore()
+
+	if err := NewPCTBackend().Shutdown(107, 31); err != nil {
+		t.Fatal(err)
+	}
+	if len(*recorded) != 1 {
+		t.Fatalf("expected one shutdown, got %v", *recorded)
+	}
+	cmd := (*recorded)[0]
+	if cmd.name != "pct" || strings.Join(cmd.args, " ") != "shutdown 107 --forceStop 1 --timeout 31" {
+		t.Fatalf("unexpected shutdown command: %s %v", cmd.name, cmd.args)
+	}
+}
+
 func TestPCTCommandFailure(t *testing.T) {
 	_, restore := mockExec("", true)
 	defer restore()

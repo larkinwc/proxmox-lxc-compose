@@ -36,7 +36,7 @@ func configCmdRunE(cmd *cobra.Command, args []string) error {
 	if err != nil {
 		return err
 	}
-	compose, err := common.Load(resolveConfigFile())
+	compose, err := loadProjectCompose()
 	if err != nil {
 		return err
 	}
@@ -53,11 +53,6 @@ func configCmdRunE(cmd *cobra.Command, args []string) error {
 	if quiet {
 		return nil
 	}
-	for _, name := range services {
-		if fields := ignoredFields(compose.Services[name]); len(fields) != 0 {
-			fmt.Fprintf(cmd.ErrOrStderr(), "Warning: service %q: up ignores %s\n", name, strings.Join(fields, ", "))
-		}
-	}
 	fmt.Fprintf(cmd.OutOrStdout(), "Configuration valid (offline). Project: %s. Services: %s\n", p.Name, strings.Join(services, ", "))
 	return nil
 }
@@ -73,6 +68,13 @@ var (
 func validateService(name string, svc common.Container) (proxmox.CreateOptions, error) {
 	if name == "" || validation.ValidateSearchDomains([]string{name}) != nil {
 		return proxmox.CreateOptions{}, fmt.Errorf("invalid service name %q: expected a DNS hostname", name)
+	}
+	if fields := unsupportedFields(svc); len(fields) != 0 {
+		hint := ""
+		if len(svc.Volumes) != 0 {
+			hint = "; use storage.mounts for guest mounts"
+		}
+		return proxmox.CreateOptions{}, fmt.Errorf("service %q: unsupported settings: %s; refusing to ignore them%s", name, strings.Join(fields, ", "), hint)
 	}
 	_, _, err := serviceRuntime(name, svc)
 	if err != nil {
@@ -227,7 +229,7 @@ func validateServiceNetwork(network *common.NetworkConfig, defaultBridge string)
 	return nil
 }
 
-func ignoredFields(svc common.Container) []string {
+func unsupportedFields(svc common.Container) []string {
 	var fields []string
 	add := func(field string, present bool) {
 		if present {
@@ -253,6 +255,8 @@ func ignoredFields(svc common.Container) []string {
 			add("network.ip", n.IP != "")
 			add("network.gateway", n.Gateway != "")
 			add("network.dhcp", n.DHCP)
+		}
+		if len(n.Interfaces) > 0 || (n.Type == "" && n.Bridge == "" && n.IP == "" && !n.DHCP) {
 			add("network.mtu", n.MTU != 0)
 			add("network.mac", n.MAC != "")
 		}

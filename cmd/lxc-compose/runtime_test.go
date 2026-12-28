@@ -21,20 +21,26 @@ func runtimeTestCache(t *testing.T) {
 
 func seedImageRuntime(t *testing.T, image string, runtime oci.RuntimeConfig) string {
 	t.Helper()
+	archive := ociTemplatePath(image)
+	result := packTestRuntime(t, archive, runtime)
+	if err := saveRuntime(result); err != nil {
+		t.Fatal(err)
+	}
+	return archive
+}
+
+func packTestRuntime(t *testing.T, archive string, runtime oci.RuntimeConfig) *oci.ConvertResult {
+	t.Helper()
 	root := t.TempDir()
 	wrapper, err := oci.WriteInitWrapper(root, runtime)
 	if err != nil {
 		t.Fatal(err)
 	}
-	archive := ociTemplatePath(image)
 	cmd := exec.Command("tar", "-czf", archive, "-C", root, ".")
 	if out, err := cmd.CombinedOutput(); err != nil {
 		t.Fatalf("pack fixture: %v: %s", err, out)
 	}
-	if err := saveRuntime(&oci.ConvertResult{OutputPath: archive, Runtime: runtime, InitWrapperPath: wrapper}); err != nil {
-		t.Fatal(err)
-	}
-	return archive
+	return &oci.ConvertResult{OutputPath: archive, Runtime: runtime, InitWrapperPath: wrapper}
 }
 
 func executeCachedTemplate(t *testing.T, template preparedTemplate, output string) string {
