@@ -10,14 +10,14 @@ import (
 )
 
 func TestInspectImageParsing(t *testing.T) {
-	orig := dockerExec
-	defer func() { dockerExec = orig }()
+	orig := execCommand
+	defer func() { execCommand = orig }()
 
-	dockerExec = func(_ string, args ...string) *exec.Cmd {
+	execCommand = func(_ string, args ...string) *exec.Cmd {
 		return helperCommand(t, "inspect-ok", args...)
 	}
 
-	runtime, err := inspectImage("nginx:alpine")
+	runtime, err := inspectImage("docker", "nginx:alpine")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -33,30 +33,72 @@ func TestInspectImageParsing(t *testing.T) {
 	}
 }
 
-// The docker fixture provides real archive bytes; the converted template is
-// extracted and its generated shell wrapper executes a real consumer process.
-func TestConvertOCIToLXCFlow(t *testing.T) {
-	if _, err := exec.LookPath("docker"); err != nil {
-		t.Skip("docker not in PATH; LookPath guard would fail before mock")
+func enginePath(t *testing.T, engines ...string) string {
+	t.Helper()
+	dir := t.TempDir()
+	for _, name := range engines {
+		if err := os.Symlink(os.Args[0], filepath.Join(dir, name)); err != nil {
+			t.Fatal(err)
+		}
 	}
-	orig := dockerExec
-	defer func() { dockerExec = orig }()
+	return dir
+}
 
-	dockerExec = func(name string, args ...string) *exec.Cmd {
-		switch {
-		case name == "docker" && len(args) > 0 && args[0] == "pull":
+func TestEngineSelection(t *testing.T) {
+	both := enginePath(t, "docker", "podman")
+	onlyPodman := enginePath(t, "podman")
+	for _, tc := range []struct{ path, setting, want string }{
+		{both, "", "docker"}, {both, "podman", "podman"}, {onlyPodman, "auto", "podman"},
+		{onlyPodman, "docker", ""}, {both, "other", ""}, {t.TempDir(), "", ""},
+	} {
+		t.Setenv("PATH", tc.path)
+		t.Setenv("LXC_COMPOSE_OCI_ENGINE", tc.setting)
+		if got, err := resolveEngine(); got != tc.want || (err == nil) != (tc.want != "") {
+			t.Fatalf("setting %q: got %q, %v, want %q", tc.setting, got, err, tc.want)
+		}
+	}
+}
+
+func TestPodmanNonInteractiveReferences(t *testing.T) {
+	for in, want := range map[string]string{
+		"nginx:alpine":                  "docker.io/library/nginx:alpine",
+		"team/image:v2":                 "docker.io/team/image:v2",
+		"localhost/image":               "localhost/image",
+		"registry:5000/team/image:edge": "registry:5000/team/image:edge",
+		"quay.io/team/image:latest":     "quay.io/team/image:latest",
+	} {
+		if got := podmanImage(in); got != want {
+			t.Errorf("podmanImage(%q) = %q, want %q", in, got, want)
+		}
+	}
+}
+
+// Extract the converted archive and execute its generated shell wrapper.
+func TestConvertOCIToLXCFlow(t *testing.T) {
+	for _, engine := range []string{"docker", "podman"} {
+		t.Run(engine, func(t *testing.T) { testConvertFlow(t, engine) })
+	}
+}
+
+func testConvertFlow(t *testing.T, engine string) {
+	t.Setenv("PATH", enginePath(t, engine)+string(os.PathListSeparator)+os.Getenv("PATH"))
+	t.Setenv("LXC_COMPOSE_OCI_ENGINE", engine)
+	orig := execCommand
+	defer func() { execCommand = orig }()
+
+	execCommand = func(name string, args ...string) *exec.Cmd {
+		if name != engine {
+			t.Fatalf("expected %s, got %s", engine, name)
+		}
+		switch args[0] {
+		case "pull", "rm":
 			return helperCommand(t, "noop", args...)
-		case name == "docker" && len(args) > 0 && args[0] == "inspect":
+		case "image":
 			return helperCommand(t, "inspect-ok", args...)
-		case name == "docker" && len(args) > 0 && args[0] == "create":
+		case "create":
 			return helperCommand(t, "create-ok", args...)
-		case name == "docker" && len(args) > 0 && args[0] == "rm":
-			return helperCommand(t, "noop", args...)
-		case name == "docker" && len(args) > 0 && args[0] == "export":
+		case "export":
 			return helperCommand(t, "export-rootfs", args...)
-		case name == "tar":
-			// Use the real tar for extract/pack against the mocked stream.
-			return exec.Command(name, args...)
 		default:
 			// Fail loudly so an unexpected command surfaces as a test failure
 			// instead of silently passing.

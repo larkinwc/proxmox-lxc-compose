@@ -25,6 +25,13 @@ type ContainerInfo struct {
 	Status Status `json:"status"`
 }
 
+// ClusterGuest identifies an owner in the VMID namespace shared by all nodes.
+type ClusterGuest struct {
+	VMID int    `json:"vmid"`
+	Node string `json:"node"`
+	Type string `json:"type"`
+}
+
 // Backend abstracts a Proxmox container management mechanism (pct CLI today,
 // REST API in the future). All operations address containers by VMID.
 type Backend interface {
@@ -44,8 +51,10 @@ type Backend interface {
 	Destroy(vmid int) error
 	// Status returns the runtime status of a container.
 	Status(vmid int) (Status, error)
-	// List returns all containers known to the backend.
+	// List returns local containers, not remote guests or QEMU VMs.
 	List() ([]ContainerInfo, error)
+	// ClusterGuests returns all allocated VMIDs, including VMs and templates.
+	ClusterGuests() (map[int]ClusterGuest, error)
 	// SetInitCommand sets the container's init command (used to reproduce a
 	// converted OCI image's entrypoint/command under LXC). Empty path is a
 	// no-op.

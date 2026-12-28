@@ -264,6 +264,7 @@ func upCmdForTest() *cobra.Command {
 	cmd.Flags().Bool("force-convert", false, "")
 	cmd.Flags().Bool("pull", false, "")
 	cmd.Flags().Bool("recreate", false, "")
+	cmd.Flags().Bool("dry-run", false, "")
 	return cmd
 }
 

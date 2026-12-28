@@ -71,7 +71,7 @@ func translateOptions(name string) proxmox.TranslateOptions {
 var templateCacheDir = "/var/lib/vz/template/cache"
 
 // ociConvertFn is overridable in tests so `up` wiring can be exercised without
-// Docker or a real Proxmox node.
+// an OCI engine or a real Proxmox node.
 var ociConvertFn = oci.ConvertOCIToLXC
 
 // preparedTemplate is the result of resolving a service's image into something

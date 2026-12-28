@@ -13,9 +13,13 @@ import (
 func init() {
 	var outputPath string
 	var convertCmd = &cobra.Command{
-		Use:   "convert [image]",
-		Short: "Convert an OCI image to LXC template",
-		Args:  cobra.ExactArgs(1),
+		Use:   "convert IMAGE",
+		Short: "Convert an OCI image to an LXC template with Docker or Podman",
+		Long: `Pull and convert an OCI image using Docker or, if unavailable, Podman.
+Set LXC_COMPOSE_OCI_ENGINE=docker or podman to select the engine explicitly.`,
+		Example: `  lxc-compose convert nginx:alpine -o templates/nginx.tar.gz
+  LXC_COMPOSE_OCI_ENGINE=podman lxc-compose convert alpine:latest`,
+		Args: cobra.ExactArgs(1),
 		RunE: func(_ *cobra.Command, args []string) error {
 			imageName := args[0]
 			if outputPath == "" {

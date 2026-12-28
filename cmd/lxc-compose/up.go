@@ -3,6 +3,7 @@ package main
 import (
 	"fmt"
 	"strings"
+	"text/tabwriter"
 
 	"github.com/larkinwc/proxmox-lxc-compose/pkg/common"
 	"github.com/larkinwc/proxmox-lxc-compose/pkg/proxmox"
@@ -24,15 +25,21 @@ func init() {
 	var upCmd = &cobra.Command{
 		Use:   "up [service...]",
 		Short: "Create and start containers",
-		Long: `Create and start containers defined in the lxc-compose.yml file.
-If service names are provided, only those services will be started.`,
+		Long: `Create and start all services in lxc-compose.yml or just the named services.
+Preview proposed VMIDs and actions with --dry-run. A preview does not reserve
+IDs, pull images, prepare templates, or change containers or saved state.
+Use LXC_COMPOSE_OCI_ENGINE=podman to prefer Podman over Docker.`,
+		Example: `  lxc-compose up --dry-run
+  lxc-compose up -f stack.yml web
+  lxc-compose up --dry-run --recreate web`,
 		RunE: upCmdRunE,
 	}
 
 	upCmd.Flags().StringVarP(&configFile, "file", "f", "", "Specify an alternate compose file (default: lxc-compose.yml)")
 	upCmd.Flags().Bool("force-convert", false, "Re-convert OCI images even if a cached template exists")
 	upCmd.Flags().Bool("pull", false, "Pull and re-convert OCI images, refreshing the cached template")
-	upCmd.Flags().Bool("recreate", false, "Replace mapped containers at their existing VMIDs")
+	upCmd.Flags().Bool("recreate", false, "Destroy selected containers and their managed disks, then recreate at the same VMIDs")
+	upCmd.Flags().Bool("dry-run", false, "Preview actions and VMIDs without making changes")
 	rootCmd.AddCommand(upCmd)
 }
 
@@ -50,12 +57,13 @@ func upCmdRunE(cmd *cobra.Command, args []string) error {
 	if err != nil {
 		return err
 	}
-	forceConvert, recreate := false, false
+	forceConvert, recreate, dryRun := false, false, false
 	if cmd != nil {
 		force, _ := cmd.Flags().GetBool("force-convert")
 		pull, _ := cmd.Flags().GetBool("pull")
 		forceConvert = force || pull
 		recreate, _ = cmd.Flags().GetBool("recreate")
+		dryRun, _ = cmd.Flags().GetBool("dry-run")
 	}
 
 	backend, err := newBackend()
@@ -74,11 +82,20 @@ func upCmdRunE(cmd *cobra.Command, args []string) error {
 	if err != nil {
 		return fmt.Errorf("failed to list containers: %w", err)
 	}
+	guests, err := backend.ClusterGuests()
+	if err != nil {
+		return fmt.Errorf("cannot verify cluster VMIDs: %w", err)
+	}
 	existing := make(map[int]proxmox.ContainerInfo, len(infos))
-	inUse := make([]int, 0, len(infos))
+	inUse := make([]int, 0, len(guests)+len(infos))
+	for id := range guests {
+		inUse = append(inUse, id)
+	}
 	for _, info := range infos {
 		existing[info.VMID] = info
-		inUse = append(inUse, info.VMID)
+		if _, known := guests[info.VMID]; !known {
+			inUse = append(inUse, info.VMID)
+		}
 	}
 
 	type servicePlan struct {
@@ -104,11 +121,14 @@ func upCmdRunE(cmd *cobra.Command, args []string) error {
 		if err != nil {
 			return fmt.Errorf("failed to fingerprint config for '%s': %w", name, err)
 		}
-		vmid, mapped := store.Get(name)
+		vmid, mapped := mappings[name]
 		info, exists := existing[vmid]
 		exists = mapped && exists
 		record, recorded := state.services[name]
-		if mapped && exists {
+		if guest, taken := guests[vmid]; mapped && taken && (!exists || guest.Type != "lxc") {
+			return fmt.Errorf("service '%s' maps to VMID %d owned by %s on node %q, not a local container; check the mapping before retrying", name, vmid, guest.Type, guest.Node)
+		}
+		if exists {
 			if err := validateMappedContainer(name, vmid, info, record, recorded, mappings); err != nil {
 				return err
 			}
@@ -128,13 +148,48 @@ func upCmdRunE(cmd *cobra.Command, args []string) error {
 				if len(record.Fields) > 0 {
 					difference = "changed fields: " + strings.Join(changedDesiredFields(record.Fields, fields), ", ")
 				}
-				return fmt.Errorf("desired configuration for service '%s' changed (%s); use --recreate", name, difference)
+				return fmt.Errorf("desired configuration for service '%s' changed (%s); preview with up --dry-run --recreate before replacing managed disks", name, difference)
 			}
 		}
 		if exists && info.Status != proxmox.StatusRunning && info.Status != proxmox.StatusStopped && info.Status != proxmox.StatusPaused {
 			return fmt.Errorf("container '%s' (VMID %d) has unknown status %q; refusing to modify it", name, vmid, info.Status)
 		}
+		if dryRun && (!exists || recreate) {
+			if _, _, err := serviceRuntime(name, svc); err != nil {
+				return err
+			}
+			if !mapped {
+				vmid = store.NextFree(inUse)
+				inUse = append(inUse, vmid)
+			}
+		}
 		plans = append(plans, servicePlan{name: name, vmid: vmid, digest: digest, fields: fields, opts: opts, exists: exists, status: info.Status})
+	}
+	if dryRun {
+		out := cmd.OutOrStdout()
+		fmt.Fprintln(out, "Dry run: VMIDs are not reserved. Images and templates have not been checked.")
+		w := tabwriter.NewWriter(out, 0, 0, 3, ' ', 0)
+		fmt.Fprintln(w, "SERVICE\tVMID\tACTION")
+		for _, plan := range plans {
+			action := "create and start"
+			switch {
+			case !plan.exists:
+			case recreate:
+				action = "recreate (deletes managed disks)"
+				record := state.services[plan.name]
+				if len(record.Fields) > 0 && record.Digest != plan.digest {
+					action += "; changed: " + strings.Join(changedDesiredFields(record.Fields, plan.fields), ", ")
+				}
+			case plan.status == proxmox.StatusStopped:
+				action = "start"
+			case plan.status == proxmox.StatusPaused:
+				action = "leave paused"
+			default:
+				action = "unchanged (running)"
+			}
+			fmt.Fprintf(w, "%s\t%d\t%s\n", plan.name, plan.vmid, action)
+		}
+		return w.Flush()
 	}
 	// Template resolution and translation must succeed before recreation can
 	// stop or destroy an existing service, including multi-service requests.
@@ -183,21 +238,20 @@ func upCmdRunE(cmd *cobra.Command, args []string) error {
 		if err != nil {
 			return fmt.Errorf("failed to allocate VMID for '%s': %w", name, err)
 		}
-		inUse = append(inUse, vmid)
+		missing := true
 		if plan.exists {
 			// Recheck ownership immediately before the destructive boundary.
 			current, err := backend.List()
 			if err != nil {
 				return fmt.Errorf("failed to verify container '%s': %w", name, err)
 			}
-			found := false
 			for _, info := range current {
 				if info.VMID == vmid {
 					record, recorded := state.services[name]
 					if err := validateMappedContainer(name, vmid, info, record, recorded, mappings); err != nil {
 						return err
 					}
-					found = true
+					missing = false
 					if info.Status != proxmox.StatusStopped {
 						if err := backend.Stop(vmid); err != nil {
 							return fmt.Errorf("failed to stop container '%s' for recreation: %w", name, err)
@@ -209,8 +263,16 @@ func upCmdRunE(cmd *cobra.Command, args []string) error {
 					break
 				}
 			}
-			if !found {
-				fmt.Printf("Container '%s' (VMID %d) disappeared; provisioning its mapped VMID.\n", name, vmid)
+		}
+		if _, mapped := mappings[name]; mapped && missing {
+			// A local absence can mean migration, not deletion. Template preparation
+			// may have taken minutes; keep the last good record until we know.
+			current, err := backend.ClusterGuests()
+			if err != nil {
+				return fmt.Errorf("cannot recheck VMID %d for '%s': %w", vmid, name, err)
+			}
+			if guest, taken := current[vmid]; taken {
+				return fmt.Errorf("service '%s' VMID %d is now owned by %s on node %q; refusing to provision", name, vmid, guest.Type, guest.Node)
 			}
 		}
 		// An interrupted provisioning attempt must not inherit a successful

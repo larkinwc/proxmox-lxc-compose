@@ -88,6 +88,132 @@ func assertDeploymentRecord(t *testing.T, want deploymentRecord) {
 	}
 }
 
+func previewUp(t *testing.T, recreate bool) string {
+	t.Helper()
+	cmd := upCmdForTest()
+	if recreate {
+		cmd = recreationCommand(t)
+	}
+	if err := cmd.Flags().Set("dry-run", "true"); err != nil {
+		t.Fatal(err)
+	}
+	var out strings.Builder
+	cmd.SetOut(&out)
+	if err := upCmdRunE(cmd, nil); err != nil {
+		t.Fatal(err)
+	}
+	return strings.Join(strings.Fields(out.String()), " ")
+}
+
+func TestUpPreviewsAndSkipsClusterVMIDs(t *testing.T) {
+	fake, cleanup := setupBackendTest(t)
+	defer cleanup()
+	t.Setenv("PROXMOX_VMID_BASE", "200")
+	configFile = writeComposeFile(t, multiServiceCompose)
+	fake.guests = map[int]proxmox.ClusterGuest{
+		200: {Node: "remote", Type: "lxc"},
+		201: {Node: "remote", Type: "qemu"},
+		202: {Node: "local", Type: "qemu"},
+	}
+	if err := fake.Create(204, proxmox.CreateOptions{Hostname: "unmanaged"}); err != nil {
+		t.Fatal(err)
+	}
+	out := previewUp(t, false)
+	if !strings.Contains(out, "db 203 create and start") || !strings.Contains(out, "web 205 create and start") {
+		t.Fatalf("preview did not skip occupied IDs: %s", out)
+	}
+	for _, path := range []string{vmidStorePath, vmidStorePath + ".state.json", ociTemplatePath("ubuntu:20.04")} {
+		if _, err := os.Stat(path); !os.IsNotExist(err) {
+			t.Fatalf("dry run wrote %q: %v", path, err)
+		}
+	}
+	if len(fake.created) != 1 || fake.names[204] != "unmanaged" {
+		t.Fatal("preview changed guests")
+	}
+	if err := upCmdRunE(nil, nil); err != nil {
+		t.Fatal(err)
+	}
+	if fake.names[203] != "db" || fake.names[205] != "web" {
+		t.Fatalf("actual allocations differ from preview: %v", fake.names)
+	}
+}
+
+func TestUpRejectsUnavailableInventoryAndOccupiedMapping(t *testing.T) {
+	fake, record := provisionWeb(t)
+	fake.guestErr = fmt.Errorf("inventory unavailable")
+	if err := upCmdRunE(recreationCommand(t), nil); err == nil || !strings.Contains(err.Error(), "inventory unavailable") {
+		t.Fatalf("missing cluster error: %v", err)
+	}
+	if fake.status[record.VMID] != proxmox.StatusRunning {
+		t.Fatal("failed lookup interrupted running container")
+	}
+	fake.guestErr = nil
+	if err := fake.Destroy(record.VMID); err != nil {
+		t.Fatal(err)
+	}
+	for _, kind := range []string{"lxc", "qemu"} {
+		fake.guests = map[int]proxmox.ClusterGuest{record.VMID: {Node: "other-node", Type: kind}}
+		for _, cmd := range []*cobra.Command{nil, recreationCommand(t)} {
+			err := upCmdRunE(cmd, nil)
+			if err == nil || !strings.Contains(err.Error(), "other-node") || !strings.Contains(err.Error(), kind) {
+				t.Fatalf("missing VMID owner: %v", err)
+			}
+			assertDeploymentRecord(t, record)
+		}
+	}
+}
+
+func TestRecreatePreservesDeploymentWhenGuestMigratesDuringPreparation(t *testing.T) {
+	for _, lookupFailed := range []bool{false, true} {
+		t.Run(fmt.Sprintf("lookupFailed=%t", lookupFailed), func(t *testing.T) {
+			fake, record := provisionWeb(t)
+			templateReadinessFn = func(string) error {
+				if err := fake.Destroy(record.VMID); err != nil {
+					return err
+				}
+				fake.guests = map[int]proxmox.ClusterGuest{record.VMID: {Node: "destination", Type: "lxc"}}
+				if lookupFailed {
+					fake.guestErr = fmt.Errorf("cluster unreachable")
+				}
+				return nil
+			}
+			want := "destination"
+			if lookupFailed {
+				want = "cluster unreachable"
+			}
+			err := upCmdRunE(recreationCommand(t), []string{"web"})
+			if err == nil || !strings.Contains(err.Error(), want) {
+				t.Fatalf("expected migration refusal mentioning %q, got %v", want, err)
+			}
+			if _, exists := fake.created[record.VMID]; exists {
+				t.Fatal("created a local replacement for a migrated guest")
+			}
+			assertDeploymentRecord(t, record)
+		})
+	}
+}
+
+func TestDryRunExistingService(t *testing.T) {
+	fake, record := provisionWeb(t)
+	for status, action := range map[proxmox.Status]string{
+		proxmox.StatusRunning: "unchanged (running)",
+		proxmox.StatusStopped: "start",
+		proxmox.StatusPaused:  "leave paused",
+	} {
+		fake.status[record.VMID] = status
+		out := previewUp(t, false)
+		if !strings.Contains(out, fmt.Sprintf("web %d %s", record.VMID, action)) || fake.status[record.VMID] != status {
+			t.Fatalf("incorrect preview for %s: %s", status, out)
+		}
+	}
+	configFile = writeComposeFile(t, nginxCompose+"    environment: {TOKEN: secret-value}\n")
+	out := previewUp(t, true)
+	if !strings.Contains(out, "deletes managed disks") || !strings.Contains(out, "environment") || strings.Contains(out, "secret-value") {
+		t.Fatalf("unsafe recreation preview: %s", out)
+	}
+	assertDeploymentRecord(t, record)
+}
+
 func TestRepeatUpRetainsRunningAndPausedContainers(t *testing.T) {
 	for _, status := range []proxmox.Status{proxmox.StatusRunning, proxmox.StatusPaused} {
 		t.Run(string(status), func(t *testing.T) {

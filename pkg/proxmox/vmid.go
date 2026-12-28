@@ -116,18 +116,15 @@ func (s *VMIDStore) Remove(name string) error {
 	return s.save()
 }
 
-// Assign returns the VMID for a service, allocating a new one if necessary.
-// inUse lists VMIDs already present on the node (e.g. from `pct list`) so that
-// allocation never collides with containers the store doesn't know about.
-func (s *VMIDStore) Assign(name string, inUse []int) (int, error) {
+// NextFree previews an allocation without reserving or persisting it.
+func (s *VMIDStore) NextFree(inUse []int) int {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	return s.nextFree(inUse)
+}
 
-	if vmid, ok := s.mapping[name]; ok {
-		return vmid, nil
-	}
-
-	used := make(map[int]bool)
+func (s *VMIDStore) nextFree(inUse []int) int {
+	used := make(map[int]bool, len(inUse)+len(s.mapping))
 	for _, id := range inUse {
 		used[id] = true
 	}
@@ -141,7 +138,20 @@ func (s *VMIDStore) Assign(name string, inUse []int) (int, error) {
 	for used[candidate] {
 		candidate++
 	}
+	return candidate
+}
 
+// Assign returns a stable mapping, skipping VMIDs in use across the cluster
+// when allocating a new service.
+func (s *VMIDStore) Assign(name string, inUse []int) (int, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	if vmid, ok := s.mapping[name]; ok {
+		return vmid, nil
+	}
+
+	candidate := s.nextFree(inUse)
 	s.mapping[name] = candidate
 	if err := s.save(); err != nil {
 		delete(s.mapping, name)
