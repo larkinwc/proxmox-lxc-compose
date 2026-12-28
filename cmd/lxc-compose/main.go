@@ -68,7 +68,10 @@ var rootCmd = &cobra.Command{
 	Use:   "lxc-compose",
 	Short: "Manage Proxmox LXC containers from a Compose file",
 	Long: `Manage LXC services on this Proxmox node using lxc-compose.yml.
-Run 'lxc-compose up --dry-run' to preview changes before provisioning.
+Run 'lxc-compose config' offline, then 'lxc-compose doctor' on the node.
+Preview changes with 'lxc-compose up --dry-run'. Projects default to the
+compose file path. Use -p NAME to share a project across paths, or -p legacy
+to access mappings from before project support.
 
 OCI images use Docker or Podman. Set LXC_COMPOSE_OCI_ENGINE to docker or
 podman to select one explicitly (default: auto, Docker first).`,
@@ -78,6 +81,9 @@ podman to select one explicitly (default: auto, Docker first).`,
 
 func main() {
 	if err := rootCmd.Execute(); err != nil {
+		if exit, ok := err.(*guestExit); ok {
+			os.Exit(exit.ExitCode())
+		}
 		os.Exit(1)
 	}
 }

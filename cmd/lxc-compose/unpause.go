@@ -8,13 +8,13 @@ import (
 
 func init() {
 	var unpauseCmd = &cobra.Command{
-		Use:   "unpause [container...]",
+		Use:   "unpause SERVICE [SERVICE...]",
 		Short: "Unpause one or more containers",
 		Args:  cobra.MinimumNArgs(1),
 		RunE:  unpauseCmdRunE,
 	}
 
-	rootCmd.AddCommand(unpauseCmd)
+	addComposeCommand(unpauseCmd)
 }
 
 func unpauseCmdRunE(_ *cobra.Command, args []string) error {
@@ -22,17 +22,13 @@ func unpauseCmdRunE(_ *cobra.Command, args []string) error {
 	if err != nil {
 		return err
 	}
-	store, err := newVMIDStore()
+	targets, err := resolveTargets(backend, args)
 	if err != nil {
 		return err
 	}
 
-	// Resume each container
-	for _, name := range args {
-		vmid, ok := store.Get(name)
-		if !ok {
-			return fmt.Errorf("no VMID mapping found for service '%s'", name)
-		}
+	for i, name := range args {
+		vmid := targets[i].VMID
 		fmt.Printf("Resuming container '%s' (VMID %d)...\n", name, vmid)
 		if err := backend.Resume(vmid); err != nil {
 			return fmt.Errorf("failed to resume container '%s': %w", name, err)

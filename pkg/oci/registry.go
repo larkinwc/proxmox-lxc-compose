@@ -41,7 +41,7 @@ func NewRegistryManager(storageDir string) (*RegistryManager, error) {
 }
 
 func (m *RegistryManager) Pull(ctx context.Context, ref ImageReference) error {
-	engine, err := resolveEngine()
+	engine, err := ResolveEngine()
 	if err != nil {
 		return err
 	}
@@ -81,7 +81,7 @@ func (m *RegistryManager) Pull(ctx context.Context, ref ImageReference) error {
 }
 
 func (m *RegistryManager) Push(ctx context.Context, ref ImageReference) error {
-	engine, err := resolveEngine()
+	engine, err := ResolveEngine()
 	if err != nil {
 		return err
 	}
@@ -132,7 +132,7 @@ func (m *RegistryManager) Save(_ context.Context, ref ImageReference) error {
 		"repository", ref.Repository,
 		"tag", ref.Tag)
 
-	engine, err := resolveEngine()
+	engine, err := ResolveEngine()
 	if err != nil {
 		return err
 	}
@@ -173,7 +173,7 @@ func (m *RegistryManager) Load(_ context.Context, ref ImageReference) error {
 		return errors.Wrap(err, errors.ErrStorage, "failed to retrieve image from cache")
 	}
 
-	engine, err := resolveEngine()
+	engine, err := ResolveEngine()
 	if err != nil {
 		return err
 	}
@@ -211,7 +211,7 @@ func (m *RegistryManager) Delete(_ context.Context, ref ImageReference) error {
 		"repository", ref.Repository,
 		"tag", ref.Tag)
 
-	engine, err := resolveEngine()
+	engine, err := ResolveEngine()
 	if err != nil {
 		return err
 	}

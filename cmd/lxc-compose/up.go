@@ -11,16 +11,6 @@ import (
 	"github.com/spf13/cobra"
 )
 
-var configFile string
-
-// resolveConfigFile returns the compose file path, defaulting to lxc-compose.yml
-func resolveConfigFile() string {
-	if configFile != "" {
-		return configFile
-	}
-	return "lxc-compose.yml"
-}
-
 func init() {
 	var upCmd = &cobra.Command{
 		Use:   "up [service...]",
@@ -35,22 +25,17 @@ Use LXC_COMPOSE_OCI_ENGINE=podman to prefer Podman over Docker.`,
 		RunE: upCmdRunE,
 	}
 
-	upCmd.Flags().StringVarP(&configFile, "file", "f", "", "Specify an alternate compose file (default: lxc-compose.yml)")
 	upCmd.Flags().Bool("force-convert", false, "Re-convert OCI images even if a cached template exists")
 	upCmd.Flags().Bool("pull", false, "Pull and re-convert OCI images, refreshing the cached template")
 	upCmd.Flags().Bool("recreate", false, "Destroy selected containers and their managed disks, then recreate at the same VMIDs")
 	upCmd.Flags().Bool("dry-run", false, "Preview actions and VMIDs without making changes")
-	rootCmd.AddCommand(upCmd)
+	addComposeCommand(upCmd)
 }
 
 func upCmdRunE(cmd *cobra.Command, args []string) error {
-	// Load configuration
 	compose, err := common.Load(resolveConfigFile())
 	if err != nil {
-		return fmt.Errorf("failed to load config: %w", err)
-	}
-	if compose == nil || len(compose.Services) == 0 {
-		return fmt.Errorf("no services defined in config")
+		return err
 	}
 
 	services, err := selectedServices(compose, args)
@@ -66,15 +51,19 @@ func upCmdRunE(cmd *cobra.Command, args []string) error {
 		dryRun, _ = cmd.Flags().GetBool("dry-run")
 	}
 
+	if !dryRun {
+		lock, err := lockDeployments()
+		if err != nil {
+			return err
+		}
+		defer lock.Close()
+	}
+	inventory, err := loadInventory(services)
+	if err != nil {
+		return err
+	}
+	store, state, mappings := inventory.store, inventory.state, inventory.mappings
 	backend, err := newBackend()
-	if err != nil {
-		return err
-	}
-	store, err := newVMIDStore()
-	if err != nil {
-		return err
-	}
-	state, err := loadDeploymentState()
 	if err != nil {
 		return err
 	}
@@ -87,7 +76,7 @@ func upCmdRunE(cmd *cobra.Command, args []string) error {
 		return fmt.Errorf("cannot verify cluster VMIDs: %w", err)
 	}
 	existing := make(map[int]proxmox.ContainerInfo, len(infos))
-	inUse := make([]int, 0, len(guests)+len(infos))
+	inUse := inventory.reserved
 	for id := range guests {
 		inUse = append(inUse, id)
 	}
@@ -109,13 +98,12 @@ func upCmdRunE(cmd *cobra.Command, args []string) error {
 		status   proxmox.Status
 	}
 	plans := make([]servicePlan, 0, len(services))
-	mappings := store.All()
 	// Validate every selected service before changing any container or mapping.
 	for _, name := range services {
 		svc := compose.Services[name]
-		opts, err := proxmox.Translate(&svc, translateOptions(name))
+		opts, err := validateService(name, svc)
 		if err != nil {
-			return fmt.Errorf("failed to translate config for '%s': %w", name, err)
+			return err
 		}
 		digest, fields, err := desiredConfigDigest(svc, opts)
 		if err != nil {
@@ -154,19 +142,15 @@ func upCmdRunE(cmd *cobra.Command, args []string) error {
 		if exists && info.Status != proxmox.StatusRunning && info.Status != proxmox.StatusStopped && info.Status != proxmox.StatusPaused {
 			return fmt.Errorf("container '%s' (VMID %d) has unknown status %q; refusing to modify it", name, vmid, info.Status)
 		}
-		if dryRun && (!exists || recreate) {
-			if _, _, err := serviceRuntime(name, svc); err != nil {
-				return err
-			}
-			if !mapped {
-				vmid = store.NextFree(inUse)
-				inUse = append(inUse, vmid)
-			}
+		if dryRun && !mapped {
+			vmid = store.NextFree(inUse)
+			inUse = append(inUse, vmid)
 		}
 		plans = append(plans, servicePlan{name: name, vmid: vmid, digest: digest, fields: fields, opts: opts, exists: exists, status: info.Status})
 	}
 	if dryRun {
 		out := cmd.OutOrStdout()
+		fmt.Fprintf(out, "Project: %s\n", inventory.Name)
 		fmt.Fprintln(out, "Dry run: VMIDs are not reserved. Images and templates have not been checked.")
 		w := tabwriter.NewWriter(out, 0, 0, 3, ' ', 0)
 		fmt.Fprintln(w, "SERVICE\tVMID\tACTION")
@@ -203,19 +187,13 @@ func upCmdRunE(cmd *cobra.Command, args []string) error {
 		if err != nil {
 			return err
 		}
-		topts := translateOptions(plan.name)
-		topts.OSTemplate = tmpl.OSTemplate
-		opts, err := proxmox.Translate(&svc, topts)
-		if err != nil {
-			return fmt.Errorf("failed to translate config for '%s': %w", plan.name, err)
-		}
-		if opts.OSTemplate == "" {
+		if tmpl.OSTemplate == "" {
 			return fmt.Errorf("service '%s' has no usable template; refusing to provision or recreate", plan.name)
 		}
-		if err := templateReadinessFn(opts.OSTemplate); err != nil {
+		if err := templateReadinessFn(tmpl.OSTemplate); err != nil {
 			return fmt.Errorf("template for service '%s' is not ready: %w", plan.name, err)
 		}
-		plan.opts, plan.template = opts, tmpl
+		plan.opts.OSTemplate, plan.template = tmpl.OSTemplate, tmpl
 	}
 
 	for _, plan := range plans {

@@ -10,6 +10,9 @@ auto-allocated VMIDs, and OCI images are converted to LXC templates on demand.
 ## Features
 
 - **Docker-compose style YAML** describing one or more LXC services.
+- **`config` and `doctor`** for offline validation and live node checks.
+- **Project-scoped services** with `exec` by service name and a `ps` table
+  showing live addresses, CPU, memory and disk usage.
 - **`up` / `down` / `ps` / `pause` / `unpause`** lifecycle commands driven
   through the Proxmox `pct` CLI.
 - **Cluster-wide VMID allocation** with a persisted service→VMID mapping and
@@ -31,8 +34,8 @@ auto-allocated VMIDs, and OCI images are converted to LXC templates on demand.
 
 ## Prerequisites
 
-- A Proxmox VE node (the `up`/`down`/`ps`/`pause`/`unpause` commands must run
-  **on** the node as root)
+- A Proxmox VE node for `doctor`, lifecycle, `ps` and `exec` commands. Run
+  these on the node as root. `config` works offline on a development machine.
 - Docker or Podman for OCI conversion and registry operations. Native Proxmox
   templates need neither.
 - Go 1.23 or later only when building from source, not for binary installation
@@ -44,6 +47,74 @@ lifecycle operations are executed through a pluggable backend; the default
 backend shells out to the Proxmox `pct` CLI (a REST API backend can be added
 behind the same `proxmox.Backend` interface).
 
+### Validate before deploying
+
+```bash
+lxc-compose config -f stack.yml          # offline; lists services and warnings
+lxc-compose config -f stack.yml -q web   # errors only; useful in CI
+lxc-compose doctor -f stack.yml          # on the target Proxmox node
+lxc-compose up -f stack.yml --dry-run
+```
+
+`config` checks a single YAML document and rejects duplicate or unknown keys.
+It validates the selected services' images, resource sizes, mount targets,
+network settings and runtime overrides. It warns about accepted settings that
+`up` ignores. No VMID state, Proxmox installation, registry or template is
+needed. The optional `version` field is accepted.
+
+`doctor` checks dependencies, cluster inventory and quorum, local storage
+availability and content types, active bridges and template readability.
+For OCI services it checks the selected engine. With no default compose file
+it checks node defaults instead; an explicitly supplied file must exist.
+`FAIL` results give a nonzero exit status. `WARN` results are advisory.
+Neither command creates containers or downloads images.
+
+### Projects and upgrades
+
+The default project name combines the compose file's directory name with a
+short hash of its absolute path. Two files can both define `web` without
+sharing a VMID, even in the same directory. Use the same `-f` on subsequent
+commands, or choose a stable project name from the beginning with
+`-p NAME` (`--project-name`). The flag overrides `LXC_COMPOSE_PROJECT_NAME`,
+which overrides the path default. Moving a file changes its default project;
+use the original project name from `ps --all` with `-p` to keep managing it.
+
+```bash
+lxc-compose up -p staging -f stack.yml
+lxc-compose ps -p staging
+lxc-compose exec -p staging web nginx -t
+lxc-compose down -p staging -f stack.yml
+```
+
+**Upgrading from a global mapping:** `-p legacy` selects the original
+`~/.lxc-compose/vmids.json` and its deployment records in place. Use it for
+all commands managing those guests. A matching legacy service blocks an
+implicit new deployment to prevent accidental duplication. To intentionally
+create a separate copy, give it a different explicit project name. No existing
+mappings are moved or adopted automatically.
+
+### Inspect and run commands
+
+```bash
+lxc-compose ps                    # current project, including stopped guests
+lxc-compose ps -p staging web     # filter by project and service
+lxc-compose ps --all              # all local guests, including unmanaged ones
+lxc-compose exec web -- id
+lxc-compose exec web sh -c 'id && hostname'
+printf 'hello\n' | lxc-compose exec web cat
+```
+
+`ps` shows live IP addresses, CPU percentage and used/limit memory and disk.
+A dash indicates missing data or an unmanaged project. Measurements come
+from the node; `ps` does not execute anything in the guest.
+
+Put `exec` flags before the service name. Arguments after it are passed
+directly to `pct exec`, without shell expansion or forwarding the host
+environment. Standard input, output, error and the process exit status are
+passed through. Only a running local guest matching the project's service
+mapping is eligible. `exec`, `pause`, `unpause` and `ps` need only the
+project identity, not the contents of the compose file.
+
 ### VMID mapping
 
 Proxmox addresses containers by a numeric **VMID**, while compose files name
@@ -53,7 +124,9 @@ VMs and templates across all nodes, including stopped guests. `pct list` and
 saved mappings also reserve IDs. If the cluster lookup fails, `up` stops
 rather than guessing. Lifecycle commands still operate on local containers only.
 
-The `name -> vmid` mapping is saved in `~/.lxc-compose/vmids.json`. If an ID
+The `name -> vmid` mapping is saved in
+`~/.lxc-compose/projects/<project>/vmids.json`. Even missing guests retain
+their reserved IDs across projects until `down --rm` clears them. If an ID
 is now owned by a VM or a container on another node, `up` reports the owner
 instead of remapping or replacing it. Check for migration before retrying.
 
@@ -74,7 +147,7 @@ can claim an ID between preview and creation.
 ### Repeatable lifecycle and recreation
 
 `up` records the successfully applied service configuration and effective node
-defaults in `~/.lxc-compose/vmids.json.state.json`. Repeating it leaves a matching
+defaults in `vmids.json.state.json` next to the project's mapping. Repeating it leaves a matching
 running container unchanged, starts a matching stopped container, and leaves a
 paused container paused. If the mapped container is missing, it is provisioned
 again at the same VMID.
@@ -191,7 +264,7 @@ Proxmox containers:
 
 Other notes:
 
-- Must run on the Proxmox node (the `pct` backend is local-only).
+- Live guest operations must run on the Proxmox node (the `pct` backend is local-only).
 - Real-node behavior is covered by integration tests gated behind the
   `integration` build tag and `PROXMOX_INTEGRATION=1` (see below).
 - `pause` / `unpause` freeze and thaw guest processes in memory using
@@ -281,7 +354,9 @@ The tool includes an intelligent caching system for OCI images:
 ## Usage
 
 ```bash
-# Preview before starting containers
+# Validate, check the target node and preview before starting containers
+lxc-compose config
+lxc-compose doctor
 lxc-compose up --dry-run
 lxc-compose up
 

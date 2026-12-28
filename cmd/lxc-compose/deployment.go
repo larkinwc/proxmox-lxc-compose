@@ -26,8 +26,8 @@ type deploymentState struct {
 	services map[string]deploymentRecord
 }
 
-func loadDeploymentState() (*deploymentState, error) {
-	s := &deploymentState{path: vmidStorePath + ".state.json", services: make(map[string]deploymentRecord)}
+func (p project) deployment() (*deploymentState, error) {
+	s := &deploymentState{path: p.path + ".state.json", services: make(map[string]deploymentRecord)}
 	data, err := os.ReadFile(s.path)
 	if os.IsNotExist(err) {
 		return s, nil

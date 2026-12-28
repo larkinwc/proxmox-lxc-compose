@@ -19,6 +19,10 @@ func validateTemplateReadiness(volid string) error {
 	if err != nil {
 		return fmt.Errorf("cannot resolve template %q with pvesm: %w", volid, err)
 	}
+	return validateTemplatePath(volid, out)
+}
+
+func validateTemplatePath(volid string, out []byte) error {
 	path := strings.TrimSpace(string(out))
 	if !filepath.IsAbs(path) || strings.ContainsAny(path, "\r\n") {
 		return fmt.Errorf("pvesm returned an invalid template path %q for %q", path, volid)
