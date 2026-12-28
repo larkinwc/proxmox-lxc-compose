@@ -53,7 +53,7 @@ func TestEngineSelection(t *testing.T) {
 	} {
 		t.Setenv("PATH", tc.path)
 		t.Setenv("LXC_COMPOSE_OCI_ENGINE", tc.setting)
-		if got, err := resolveEngine(); got != tc.want || (err == nil) != (tc.want != "") {
+		if got, err := ResolveEngine(); got != tc.want || (err == nil) != (tc.want != "") {
 			t.Fatalf("setting %q: got %q, %v, want %q", tc.setting, got, err, tc.want)
 		}
 	}

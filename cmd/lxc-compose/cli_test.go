@@ -30,6 +30,9 @@ func setupBackendTest(t *testing.T) (*fakeBackend, func()) {
 	origFactory := proxmoxBackendFactory
 	origStorePath := vmidStorePath
 	origConfigFile := configFile
+	origProject := projectName
+	projectName = "test"
+	t.Setenv("LXC_COMPOSE_PROJECT_NAME", "")
 	origConvertFn := ociConvertFn
 	origCacheDir := templateCacheDir
 	origReadiness := templateReadinessFn
@@ -50,6 +53,7 @@ func setupBackendTest(t *testing.T) (*fakeBackend, func()) {
 		proxmoxBackendFactory = origFactory
 		vmidStorePath = origStorePath
 		configFile = origConfigFile
+		projectName = origProject
 		ociConvertFn = origConvertFn
 		templateCacheDir = origCacheDir
 		templateReadinessFn = origReadiness
@@ -138,7 +142,7 @@ func TestUpAssignsStableVMIDs(t *testing.T) {
 		t.Fatalf("up web failed: %v", err)
 	}
 
-	store, _ := newVMIDStore()
+	store, _ := testProject(t).store()
 	vmid, ok := store.Get("web")
 	if !ok || vmid != 100 {
 		t.Errorf("web vmid = (%d, %v), want (100, true)", vmid, ok)
@@ -212,11 +216,11 @@ func TestDownRemoveDestroysAndUnmaps(t *testing.T) {
 	if _, err := fake.Status(100); err == nil {
 		t.Error("expected vmid 100 to be destroyed")
 	}
-	store, _ := newVMIDStore()
+	store, _ := testProject(t).store()
 	if _, ok := store.Get("web"); ok {
 		t.Error("expected web mapping to be removed")
 	}
-	state, err := loadDeploymentState()
+	state, err := testProject(t).deployment()
 	if err != nil {
 		t.Fatal(err)
 	}

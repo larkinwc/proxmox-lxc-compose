@@ -7,9 +7,10 @@ import (
 	"strings"
 )
 
-// Resolve once per operation so export and cleanup use the same image store.
-// Do not silently switch engines on command failure or an explicit selection.
-func resolveEngine() (string, error) {
+// ResolveEngine selects the configured OCI engine on PATH, preferring Docker
+// in auto mode. Resolve once per operation so export and cleanup use the same
+// image store; never switch engines on command failure.
+func ResolveEngine() (string, error) {
 	engine := os.Getenv("LXC_COMPOSE_OCI_ENGINE")
 	switch engine {
 	case "", "auto":

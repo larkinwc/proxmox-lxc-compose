@@ -21,35 +21,31 @@ Use --rm to also remove the containers.`,
 		RunE: downCmdRunE,
 	}
 
-	downCmd.Flags().StringVarP(&configFile, "file", "f", "", "Specify an alternate compose file (default: lxc-compose.yml)")
 	downCmd.Flags().BoolVar(&removeContainers, "rm", false, "Remove containers after stopping")
-	rootCmd.AddCommand(downCmd)
+	addComposeCommand(downCmd)
 }
 
 func downCmdRunE(_ *cobra.Command, args []string) error {
-	// Load configuration
 	compose, err := common.Load(resolveConfigFile())
 	if err != nil {
-		return fmt.Errorf("failed to load config: %w", err)
-	}
-	if compose == nil || len(compose.Services) == 0 {
-		return fmt.Errorf("no services defined in config")
+		return err
 	}
 	services, err := selectedServices(compose, args)
 	if err != nil {
 		return err
 	}
 
+	lock, err := lockDeployments()
+	if err != nil {
+		return err
+	}
+	defer lock.Close()
+	inventory, err := loadInventory(services)
+	if err != nil {
+		return err
+	}
+	store, state, mappings := inventory.store, inventory.state, inventory.mappings
 	backend, err := newBackend()
-	if err != nil {
-		return err
-	}
-	store, err := newVMIDStore()
-	if err != nil {
-		return err
-	}
-
-	state, err := loadDeploymentState()
 	if err != nil {
 		return err
 	}
@@ -61,11 +57,10 @@ func downCmdRunE(_ *cobra.Command, args []string) error {
 	for _, info := range infos {
 		existing[info.VMID] = info
 	}
-	mappings := store.All()
 	// Reject unknown names, absent mappings and ownership mismatches for the
 	// entire request before stopping or removing its first service.
 	for _, name := range services {
-		vmid, ok := store.Get(name)
+		vmid, ok := mappings[name]
 		if !ok {
 			return fmt.Errorf("no VMID mapping found for service '%s' (was it started?)", name)
 		}
@@ -80,12 +75,7 @@ func downCmdRunE(_ *cobra.Command, args []string) error {
 	}
 
 	for _, name := range services {
-
-		vmid, ok := store.Get(name)
-		if !ok {
-			return fmt.Errorf("no VMID mapping found for service '%s' (was it started?)", name)
-		}
-
+		vmid := mappings[name]
 		if _, exists := existing[vmid]; exists {
 			fmt.Printf("Shutting down container '%s' (VMID %d)...\n", name, vmid)
 			if err := backend.Shutdown(vmid); err != nil {

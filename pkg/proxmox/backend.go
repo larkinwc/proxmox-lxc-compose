@@ -7,6 +7,8 @@
 // compose-style configuration into that model.
 package proxmox
 
+import "io"
+
 // Status represents the runtime status of a Proxmox container.
 type Status string
 
@@ -49,6 +51,8 @@ type Backend interface {
 	Resume(vmid int) error
 	// Destroy removes a container and its disks.
 	Destroy(vmid int) error
+	// Exec runs argv directly inside a container and streams its standard I/O.
+	Exec(vmid int, argv []string, stdin io.Reader, stdout, stderr io.Writer) error
 	// Status returns the runtime status of a container.
 	Status(vmid int) (Status, error)
 	// List returns local containers, not remote guests or QEMU VMs.

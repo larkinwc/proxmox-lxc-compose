@@ -279,6 +279,12 @@ func (b *PCTBackend) ClusterGuests() (map[int]ClusterGuest, error) {
 		}
 		return nil, fmt.Errorf("pvesh get /cluster/resources: %w", err)
 	}
+	return ParseClusterGuests(out)
+}
+
+// ParseClusterGuests validates the complete VMID inventory from
+// pvesh get /cluster/resources --type vm --output-format json.
+func ParseClusterGuests(out []byte) (map[int]ClusterGuest, error) {
 	var guests []ClusterGuest
 	if err := json.Unmarshal(out, &guests); err != nil {
 		return nil, fmt.Errorf("invalid pvesh cluster inventory: %w", err)

@@ -2,6 +2,7 @@ package common
 
 import (
 	"fmt"
+	"io"
 	"net"
 	"os"
 	"regexp"
@@ -141,19 +142,38 @@ type ComposeConfig struct {
 	Services map[string]Container `yaml:"services" json:"services"`
 }
 
-// Load loads the configuration from a file
-func Load(configFile string) (*ComposeConfig, error) {
-	data, err := os.ReadFile(configFile)
+// Load decodes one Compose document. Accept version metadata but never drop
+// misspelled settings or silently ignore a second YAML document.
+func Load(filename string) (*ComposeConfig, error) {
+	file, err := os.Open(filename)
 	if err != nil {
-		return nil, fmt.Errorf("failed to read config file: %w", err)
+		return nil, fmt.Errorf("failed to read config: %w", err)
 	}
-
-	var config ComposeConfig
-	if err := yaml.Unmarshal(data, &config); err != nil {
-		return nil, fmt.Errorf("failed to parse config file: %w", err)
+	defer file.Close()
+	var doc struct {
+		Version       string `yaml:"version"`
+		ComposeConfig `yaml:",inline"`
 	}
-
-	return &config, nil
+	dec := yaml.NewDecoder(file)
+	dec.KnownFields(true)
+	if err := dec.Decode(&doc); err != nil && err != io.EOF {
+		// yaml.TypeError quotes scalar contents, including command or env secrets.
+		if typed, ok := err.(*yaml.TypeError); ok {
+			for i, message := range typed.Errors {
+				if line, _, found := strings.Cut(message, ": cannot unmarshal "); found {
+					typed.Errors[i] = line + ": incorrect YAML value type"
+				}
+			}
+		}
+		return nil, fmt.Errorf("failed to parse %s: %w", filename, err)
+	}
+	if err := dec.Decode(new(yaml.Node)); err != io.EOF {
+		return nil, fmt.Errorf("%s: expected a single YAML document", filename)
+	}
+	if len(doc.Services) == 0 {
+		return nil, fmt.Errorf("no services defined in config %s", filename)
+	}
+	return &doc.ComposeConfig, nil
 }
 
 // ValidateNetworkConfig validates the network configuration

@@ -2,6 +2,7 @@ package main
 
 import (
 	"fmt"
+	"io"
 	"sort"
 
 	"github.com/larkinwc/proxmox-lxc-compose/pkg/proxmox"
@@ -16,6 +17,7 @@ type fakeBackend struct {
 	initCmds map[int]string
 	guests   map[int]proxmox.ClusterGuest
 	guestErr error
+	execFn   func(int, []string, io.Reader, io.Writer, io.Writer) error
 }
 
 func newFakeBackend() *fakeBackend {
@@ -95,6 +97,13 @@ func (f *fakeBackend) Destroy(vmid int) error {
 	delete(f.names, vmid)
 	delete(f.initCmds, vmid)
 	return nil
+}
+
+func (f *fakeBackend) Exec(id int, argv []string, in io.Reader, out, stderr io.Writer) error {
+	if f.execFn == nil {
+		return fmt.Errorf("unexpected exec on VMID %d", id)
+	}
+	return f.execFn(id, argv, in, out, stderr)
 }
 
 func (f *fakeBackend) Status(vmid int) (proxmox.Status, error) {

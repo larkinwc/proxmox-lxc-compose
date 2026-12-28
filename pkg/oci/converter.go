@@ -68,7 +68,7 @@ func ConvertOCIToLXC(imageName, outputPath string, overrides RuntimeOverrides) (
 	if err := overrides.Validate(); err != nil {
 		return nil, err
 	}
-	engine, err := resolveEngine()
+	engine, err := ResolveEngine()
 	if err != nil {
 		return nil, err
 	}

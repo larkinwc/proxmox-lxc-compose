@@ -16,7 +16,7 @@ var proxmoxBackendFactory = func() (proxmox.Backend, error) {
 	return proxmox.NewPCTBackend(), nil
 }
 
-// vmidStorePath is the location of the persisted name<->VMID mapping.
+// vmidStorePath is the pre-project mapping. Named projects live beside it.
 var vmidStorePath = defaultVMIDStorePath()
 
 func defaultVMIDStorePath() string {
@@ -31,14 +31,14 @@ func newBackend() (proxmox.Backend, error) {
 	return proxmoxBackendFactory()
 }
 
-func newVMIDStore() (*proxmox.VMIDStore, error) {
+func (p project) store() (*proxmox.VMIDStore, error) {
 	base := proxmox.DefaultVMIDBase
 	if v := os.Getenv("PROXMOX_VMID_BASE"); v != "" {
 		if n, err := strconv.Atoi(v); err == nil {
 			base = n
 		}
 	}
-	return proxmox.NewVMIDStore(vmidStorePath, base)
+	return proxmox.NewVMIDStore(p.path, base)
 }
 
 func envOr(key, def string) string {

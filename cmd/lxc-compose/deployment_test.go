@@ -57,7 +57,7 @@ func provisionWeb(t *testing.T) (*fakeBackend, deploymentRecord) {
 	if err := upCmdRunE(nil, []string{"web"}); err != nil {
 		t.Fatal(err)
 	}
-	state, err := loadDeploymentState()
+	state, err := testProject(t).deployment()
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -79,7 +79,7 @@ func recreationCommand(t *testing.T) *cobra.Command {
 
 func assertDeploymentRecord(t *testing.T, want deploymentRecord) {
 	t.Helper()
-	state, err := loadDeploymentState()
+	state, err := testProject(t).deployment()
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -122,7 +122,7 @@ func TestUpPreviewsAndSkipsClusterVMIDs(t *testing.T) {
 	if !strings.Contains(out, "db 203 create and start") || !strings.Contains(out, "web 205 create and start") {
 		t.Fatalf("preview did not skip occupied IDs: %s", out)
 	}
-	for _, path := range []string{vmidStorePath, vmidStorePath + ".state.json", ociTemplatePath("ubuntu:20.04")} {
+	for _, path := range []string{testProject(t).path, testProject(t).path + ".state.json", ociTemplatePath("ubuntu:20.04")} {
 		if _, err := os.Stat(path); !os.IsNotExist(err) {
 			t.Fatalf("dry run wrote %q: %v", path, err)
 		}
@@ -302,7 +302,7 @@ func TestEffectiveNodeDefaultChangeRequiresRecreation(t *testing.T) {
 	for _, key := range []string{"PROXMOX_STORAGE", "PROXMOX_BRIDGE"} {
 		t.Run(key, func(t *testing.T) {
 			fake, record := provisionWeb(t)
-			t.Setenv(key, "different-node-default")
+			t.Setenv(key, "alternate")
 			err := upCmdRunE(nil, []string{"web"})
 			if err == nil || !strings.Contains(err.Error(), "--recreate") {
 				t.Fatalf("expected recreation instruction, got %v", err)
@@ -334,7 +334,7 @@ func TestLegacyMappingRequiresRecreationEvenWhenContainerMissing(t *testing.T) {
 	for _, present := range []bool{false, true} {
 		t.Run(fmt.Sprint(present), func(t *testing.T) {
 			fake, record := provisionWeb(t)
-			if err := os.Remove(vmidStorePath + ".state.json"); err != nil {
+			if err := os.Remove(testProject(t).path + ".state.json"); err != nil {
 				t.Fatal(err)
 			}
 			if !present {
@@ -370,7 +370,7 @@ func TestRecreateAppliesChangedConfigAndKeepsVMID(t *testing.T) {
 	if fake.created[before.VMID].MemoryMB != 512 || fake.status[before.VMID] != proxmox.StatusRunning || fake.initCmds[before.VMID] == "old-init" {
 		t.Fatal("recreation did not replace the container at its original VMID")
 	}
-	state, err := loadDeploymentState()
+	state, err := testProject(t).deployment()
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -451,14 +451,14 @@ func TestProvisioningFailureDoesNotRecordSuccessfulDesiredState(t *testing.T) {
 			if err := upCmdRunE(recreationCommand(t), []string{"web"}); err == nil {
 				t.Fatal("expected provisioning failure")
 			}
-			state, err := loadDeploymentState()
+			state, err := testProject(t).deployment()
 			if err != nil {
 				t.Fatal(err)
 			}
 			if _, recorded := state.services["web"]; recorded {
 				t.Fatal("failed replacement inherited successful desired state")
 			}
-			store, err := newVMIDStore()
+			store, err := testProject(t).store()
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -581,7 +581,7 @@ func TestFailedInitialStartKeepsMappingWithoutSuccessfulDesiredState(t *testing.
 	if err := upCmdRunE(nil, []string{"web"}); err == nil {
 		t.Fatal("expected start failure")
 	}
-	store, err := newVMIDStore()
+	store, err := testProject(t).store()
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -589,7 +589,7 @@ func TestFailedInitialStartKeepsMappingWithoutSuccessfulDesiredState(t *testing.
 	if !mapped || fake.status[id] != proxmox.StatusStopped {
 		t.Fatal("failed initial start lost allocated stopped container")
 	}
-	state, err := loadDeploymentState()
+	state, err := testProject(t).deployment()
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -614,7 +614,7 @@ func TestDownRemovalFailurePreservesMappingAndDesiredState(t *testing.T) {
 	if err := downCmdRunE(nil, []string{"web"}); err == nil {
 		t.Fatal("expected remove failure")
 	}
-	store, err := newVMIDStore()
+	store, err := testProject(t).store()
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -637,14 +637,14 @@ func TestDownRemovalClearsMissingContainerState(t *testing.T) {
 	if err := downCmdRunE(nil, []string{"web"}); err != nil {
 		t.Fatal(err)
 	}
-	store, err := newVMIDStore()
+	store, err := testProject(t).store()
 	if err != nil {
 		t.Fatal(err)
 	}
 	if _, mapped := store.Get("web"); mapped {
 		t.Fatal("missing CT mapping retained after down --rm")
 	}
-	state, err := loadDeploymentState()
+	state, err := testProject(t).deployment()
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -728,7 +728,7 @@ func TestCorruptVMIDMappingsAreRejectedBeforeDestruction(t *testing.T) {
 					}
 					mapping = fmt.Sprintf("{\"web\":%d}", otherID)
 				}
-				if err := os.WriteFile(vmidStorePath, []byte(mapping), 0644); err != nil {
+				if err := os.WriteFile(testProject(t).path, []byte(mapping), 0644); err != nil {
 					t.Fatal(err)
 				}
 				var err error
@@ -763,7 +763,7 @@ func TestConfigDriftReportsSortedChangedFieldsWithoutSecrets(t *testing.T) {
 	if err := upCmdRunE(nil, []string{"web"}); err != nil {
 		t.Fatal(err)
 	}
-	state, err := loadDeploymentState()
+	state, err := testProject(t).deployment()
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -777,7 +777,7 @@ func TestConfigDriftReportsSortedChangedFieldsWithoutSecrets(t *testing.T) {
 	if strings.Contains(err.Error(), "secret-before") || strings.Contains(err.Error(), "secret-after") {
 		t.Fatal("drift error disclosed environment values")
 	}
-	data, err := os.ReadFile(vmidStorePath + ".state.json")
+	data, err := os.ReadFile(testProject(t).path + ".state.json")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -792,7 +792,7 @@ func TestConfigDriftReportsSortedChangedFieldsWithoutSecrets(t *testing.T) {
 
 func TestLegacyDigestWithoutFieldHashesDoesNotGuessDifferences(t *testing.T) {
 	fake, record := provisionWeb(t)
-	state, err := loadDeploymentState()
+	state, err := testProject(t).deployment()
 	if err != nil {
 		t.Fatal(err)
 	}
