@@ -207,11 +207,12 @@ func (d *doctor) cluster() string {
 			}
 		}
 	}
-	if local == "" {
+	switch {
+	case local == "":
 		d.report("FAIL", "No local node in cluster status; check pve-cluster and hostname resolution")
-	} else if !clustered && len(status) > 1 {
+	case !clustered && len(status) > 1:
 		d.report("FAIL", "Cannot verify quorum for multiple nodes; check pvecm status")
-	} else if !clustered && status[0].Online == 1 {
+	case !clustered && status[0].Online == 1:
 		d.report("PASS", "Standalone Proxmox node %q online", local)
 	}
 	return local
