@@ -141,6 +141,8 @@ type Container struct {
 	Entrypoint   []string          `yaml:"entrypoint,omitempty" json:"entrypoint,omitempty"`
 	Environment  map[string]string `yaml:"environment,omitempty" json:"environment,omitempty"`
 	Devices      []DeviceConfig    `yaml:"devices,omitempty" json:"devices,omitempty"`
+	DependsOn    map[string]string `yaml:"-" json:"-"`
+	Healthcheck  *Healthcheck      `yaml:"-" json:"-"`
 }
 
 // ComposeConfig represents a docker-compose like configuration

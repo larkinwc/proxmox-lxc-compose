@@ -45,6 +45,8 @@ type service struct {
 	Volumes     []volumeMount     `yaml:"volumes"`
 	CPUs        *string           `yaml:"cpus"`
 	MemLimit    *string           `yaml:"mem_limit"`
+	DependsOn   yaml.Node         `yaml:"depends_on"`
+	Healthcheck *healthOptions    `yaml:"healthcheck"`
 }
 
 // Load reads one document, preserving literal dollars in legacy lxc-compose files.
@@ -109,6 +111,9 @@ func Load(filename string) (*ComposeConfig, error) {
 			return nil, fmt.Errorf("service %q volumes: %w", name, err)
 		}
 		config.Services[name] = c
+	}
+	if err := config.validateDependencies(); err != nil {
+		return nil, err
 	}
 	return config, nil
 }
@@ -225,6 +230,14 @@ func (s *service) container(dir string, lookup template.Mapping) (Container, err
 		c.Memory.Limit = strconv.Itoa(mb) + "M"
 	}
 	var err error
+	if c.DependsOn, err = dependencies(&s.DependsOn); err != nil {
+		return c, err
+	}
+	if s.Healthcheck != nil {
+		if c.Healthcheck, err = s.Healthcheck.parse(); err != nil {
+			return c, fmt.Errorf("healthcheck: %w", err)
+		}
+	}
 	c.Environment, err = s.environment(dir, lookup)
 	return c, err
 }

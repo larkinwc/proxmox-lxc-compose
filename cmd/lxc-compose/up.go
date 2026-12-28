@@ -1,9 +1,13 @@
 package main
 
 import (
+	"context"
 	"fmt"
+	"maps"
+	"slices"
 	"strings"
 	"text/tabwriter"
+	"time"
 
 	"github.com/larkinwc/proxmox-lxc-compose/pkg/proxmox"
 
@@ -29,6 +33,9 @@ Use LXC_COMPOSE_OCI_ENGINE=podman to prefer Podman over Docker.`,
 	upCmd.Flags().Bool("pull", false, "Pull and re-convert OCI images, refreshing the cached template")
 	upCmd.Flags().Bool("recreate", false, "Replace guests and disposable disks at the same VMIDs, retaining named volumes")
 	upCmd.Flags().Bool("dry-run", false, "Preview actions and VMIDs without making changes")
+	upCmd.Flags().Bool("wait", false, "Wait for running guests and successful configured health checks")
+	upCmd.Flags().Int("wait-timeout", 120, "Maximum seconds for readiness and discovery after template preparation")
+	upCmd.Flags().Bool("discover", false, "Update guest /etc/hosts with selected service names and addresses")
 	addComposeCommand(upCmd)
 }
 
@@ -43,6 +50,8 @@ func upCmdRunE(cmd *cobra.Command, args []string) error {
 		return err
 	}
 	forceConvert, recreate, dryRun := false, false, false
+	wait, discover, timeout := false, false, 120
+	ctx := context.Background()
 	if cmd != nil {
 		if detached, err := cmd.Flags().GetBool("detach"); err == nil && !detached {
 			return fmt.Errorf("attached up is not supported; use up -d followed by logs -f")
@@ -52,8 +61,29 @@ func upCmdRunE(cmd *cobra.Command, args []string) error {
 		forceConvert = force || pull
 		recreate, _ = cmd.Flags().GetBool("recreate")
 		dryRun, _ = cmd.Flags().GetBool("dry-run")
+		wait, _ = cmd.Flags().GetBool("wait")
+		discover, _ = cmd.Flags().GetBool("discover")
+		if cmd.Context() != nil {
+			ctx = cmd.Context()
+		}
+		if cmd.Flags().Lookup("wait-timeout") != nil {
+			timeout, _ = cmd.Flags().GetInt("wait-timeout")
+			if timeout < 1 || timeout > 86400 {
+				return fmt.Errorf("--wait-timeout must be between 1 and 86400 seconds")
+			}
+		}
 	}
 
+	explicit := make(map[string]bool, len(services))
+	for _, name := range services {
+		explicit[name] = true
+	}
+	services = compose.DependencyOrder(services)
+	if discover {
+		if err := validateDiscoveryNames(services); err != nil {
+			return err
+		}
+	}
 	type servicePlan struct {
 		name     string
 		vmid     int
@@ -62,6 +92,7 @@ func upCmdRunE(cmd *cobra.Command, args []string) error {
 		opts     proxmox.CreateOptions
 		template preparedTemplate
 		exists   bool
+		replace  bool
 		status   proxmox.Status
 	}
 	// Refuse unsafe or unsupported settings before touching state or the node.
@@ -76,7 +107,7 @@ func upCmdRunE(cmd *cobra.Command, args []string) error {
 		if err != nil {
 			return fmt.Errorf("failed to fingerprint config for '%s': %w", name, err)
 		}
-		plans[i] = servicePlan{name: name, digest: digest, fields: fields, opts: opts}
+		plans[i] = servicePlan{name: name, digest: digest, fields: fields, opts: opts, replace: recreate && explicit[name]}
 	}
 
 	if !dryRun {
@@ -129,11 +160,14 @@ func upCmdRunE(cmd *cobra.Command, args []string) error {
 			if err := validateMappedContainer(name, vmid, info, record, recorded, mappings); err != nil {
 				return err
 			}
-			if forceConvert && !recreate {
+			if forceConvert && explicit[name] && !plan.replace {
 				return fmt.Errorf("service '%s' already exists; --pull/--force-convert requires --recreate", name)
 			}
 		}
-		if exists && recreate && len(record.Disks) > 0 {
+		if exists && info.Status == proxmox.StatusPaused && (wait || discover || !explicit[name]) {
+			return fmt.Errorf("service %q is paused; unpause before waiting or starting dependents", name)
+		}
+		if exists && plan.replace && len(record.Disks) > 0 {
 			if err := validateLifecycleState(name, info); err != nil {
 				return err
 			}
@@ -141,7 +175,7 @@ func upCmdRunE(cmd *cobra.Command, args []string) error {
 		if err := state.planVolumes(backend, name, vmid, exists, compose.Services[name].NamedVolumes, plan.opts); err != nil {
 			return err
 		}
-		if mapped && !recreate && !record.Retained {
+		if mapped && !plan.replace && !record.Retained {
 			if !recorded || record.Digest == "" {
 				return fmt.Errorf("service '%s' has a legacy VMID mapping without desired state; use --recreate", name)
 			}
@@ -175,7 +209,7 @@ func upCmdRunE(cmd *cobra.Command, args []string) error {
 			action := "create and start"
 			switch {
 			case !plan.exists:
-			case recreate:
+			case plan.replace:
 				action = "recreate (deletes managed disks)"
 				if len(state.services[plan.name].Disks) > 0 {
 					action = "recreate (deletes rootfs and disposable disks)"
@@ -190,6 +224,15 @@ func upCmdRunE(cmd *cobra.Command, args []string) error {
 				action = "leave paused"
 			default:
 				action = "unchanged (running)"
+			}
+			if !explicit[plan.name] {
+				action += "; dependency"
+			}
+			if wait {
+				action += "; wait for readiness"
+			}
+			if discover {
+				action += "; update guest hosts"
 			}
 			for _, v := range compose.Services[plan.name].NamedVolumes {
 				operation := "allocate"
@@ -206,11 +249,11 @@ func upCmdRunE(cmd *cobra.Command, args []string) error {
 	// stop or destroy an existing service, including multi-service requests.
 	for i := range plans {
 		plan := &plans[i]
-		if plan.exists && !recreate {
+		if plan.exists && !plan.replace {
 			continue
 		}
 		svc := compose.Services[plan.name]
-		tmpl, err := prepareServiceTemplate(plan.name, svc, forceConvert)
+		tmpl, err := prepareServiceTemplate(plan.name, svc, forceConvert && explicit[plan.name])
 		if err != nil {
 			return err
 		}
@@ -223,9 +266,34 @@ func upCmdRunE(cmd *cobra.Command, args []string) error {
 		plan.opts.OSTemplate, plan.template = tmpl.OSTemplate, tmpl
 	}
 
-	for _, plan := range plans {
+	ctx, cancel := context.WithTimeout(ctx, time.Duration(timeout)*time.Second)
+	defer cancel()
+	ids := make(map[string]int, len(plans))
+	for index, plan := range plans {
 		name, vmid := plan.name, plan.vmid
-		if plan.exists && !recreate {
+		deps := compose.Services[name].DependsOn
+		// Publish the started prefix only when a health gate needs it.
+		// Otherwise write the complete service list once at the end.
+		if discover {
+			for _, condition := range deps {
+				if condition == "service_healthy" {
+					if err := discoverServices(ctx, backend, services[:index], ids); err != nil {
+						return err
+					}
+					break
+				}
+			}
+		}
+		for _, dep := range slices.Sorted(maps.Keys(deps)) {
+			check := compose.Services[dep].Healthcheck
+			if deps[dep] != "service_healthy" {
+				check = nil
+			}
+			if err := waitReady(ctx, backend, dep, ids[dep], check); err != nil {
+				return fmt.Errorf("dependency of %q: %w", name, err)
+			}
+		}
+		if plan.exists && !plan.replace {
 			switch plan.status {
 			case proxmox.StatusRunning:
 				fmt.Printf("Container '%s' (VMID %d) is already running; unchanged.\n", name, vmid)
@@ -237,6 +305,7 @@ func upCmdRunE(cmd *cobra.Command, args []string) error {
 					return fmt.Errorf("failed to start container '%s': %w", name, err)
 				}
 			}
+			ids[name] = vmid
 			continue
 		}
 		vmid, err = store.Assign(name, inUse)
@@ -320,6 +389,20 @@ func upCmdRunE(cmd *cobra.Command, args []string) error {
 		state.services[name] = record
 		if err := state.save(); err != nil {
 			return fmt.Errorf("failed to save deployment state for '%s': %w", name, err)
+		}
+		ids[name] = vmid
+	}
+	if discover {
+		if err := discoverServices(ctx, backend, services, ids); err != nil {
+			return err
+		}
+	}
+	if wait {
+		for _, name := range services {
+			if err := waitReady(ctx, backend, name, ids[name], compose.Services[name].Healthcheck); err != nil {
+				return err
+			}
+			fmt.Fprintf(cmd.OutOrStdout(), "%s ready (VMID %d)\n", name, ids[name])
 		}
 	}
 	return nil

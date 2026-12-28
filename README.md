@@ -190,6 +190,44 @@ cache once per distinct selected OCI image, skipping native templates. It
 does not change existing guests or their VMIDs. `restart` will not deploy a
 new image; review `up --dry-run --recreate SERVICE` and back up data first.
 
+### Start dependencies and wait for readiness
+
+```yaml
+services:
+  web:
+    image: nginx:alpine
+    depends_on:
+      db: {condition: service_healthy}
+    healthcheck:
+      test: ["CMD", "nginx", "-t"]
+      interval: 2s
+      retries: 5
+  db:
+    image: postgres:16-alpine
+    environment:
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD}
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U postgres"]
+      interval: 2s
+      timeout: 3s
+      start_period: 10s
+      retries: 10
+```
+
+`lxc-compose up -d --wait --wait-timeout 120 web` starts `db` first.
+`depends_on: [db]` waits for a running guest; `service_healthy` requires
+a successful guest probe before the dependent starts, even without `--wait`.
+`--wait` also checks the final selection. The shared timeout starts after
+template preparation. Probe failure returns an error without tearing down
+started guests. Checks run during `up`, not as a background monitor.
+`--recreate web` does not replace dependencies unless explicitly selected.
+
+Add `--discover` to populate a managed block in each selected guest's
+`/etc/hosts` using current guest IPs. Run it for the whole project to refresh
+all names after address changes. This is a snapshot, not DNS: guests need
+working networking, a shell and awk. Entries are written after startup, so
+applications should retry initial connections. Host networking is unchanged.
+
 ### Inspect and run commands
 
 ```bash
